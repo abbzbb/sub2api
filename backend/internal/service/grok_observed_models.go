@@ -152,7 +152,7 @@ func (s *GrokQuotaService) prepareGrokObservedModelsRequest(ctx context.Context,
 			}
 		}
 	}
-	account.ApplyHeaderOverrides(req.Header)
+	account.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
 
 	proxyURL, err := resolveAccountProxyURL(ctx, s.proxyRepo, account)
 	if err != nil {

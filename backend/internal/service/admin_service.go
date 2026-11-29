@@ -321,6 +321,7 @@ type CreateGroupInput struct {
 	AllowMessagesDispatch       bool
 	AllowLive                   bool
 	ForceOpenAIFast             bool
+	ForceOpenAIUltrafast        bool
 	FreeOpenAIFast              bool
 	FreeOpenAIUltrafast         bool
 	DefaultMappedModel          string
@@ -408,6 +409,7 @@ type UpdateGroupInput struct {
 	AllowMessagesDispatch       *bool
 	AllowLive                   *bool
 	ForceOpenAIFast             *bool
+	ForceOpenAIUltrafast        *bool
 	FreeOpenAIFast              *bool
 	FreeOpenAIUltrafast         *bool
 	DefaultMappedModel          *string
@@ -433,12 +435,20 @@ type UpdateGroupInput struct {
 	CopyAccountsFromGroupIDs []int64
 }
 
+type OAuthImportSource string
+
+const (
+	OAuthImportJSON  OAuthImportSource = "json"
+	OAuthImportTwoFA OAuthImportSource = "two_fa"
+)
+
 type CreateAccountInput struct {
 	InitialAPIKeyDisposition *OAuthAPIKeyDispositionConfig `json:"-"`
 	ProxyMode                string                        // 受限写入在验权后选择代理。
-	InitialOpenAITwoFA       bool                          `json:"-"`
-	InitialAdmissionPlan     *ScheduledTestPlan            `json:"-"`
-	InitialQualityPlan       *ScheduledTestPlan            `json:"-"`
+	OAuthImportSource        OAuthImportSource             `json:"-"`
+	initialAutoSchedule      *bool
+	InitialAdmissionPlan     *ScheduledTestPlan `json:"-"`
+	InitialQualityPlan       *ScheduledTestPlan `json:"-"`
 	Name                     string
 	Notes                    *string
 	Platform                 string
@@ -456,6 +466,7 @@ type CreateAccountInput struct {
 	ExpiresAt                *int64
 	AutoPauseOnExpired       *bool
 	ProbeEnabled             *bool
+	GroupSyncEnabled         *bool
 	// SkipDefaultGroupBind prevents auto-binding to platform default group when GroupIDs is empty.
 	SkipDefaultGroupBind bool
 	// SkipMixedChannelCheck skips the mixed channel risk check when binding groups.
@@ -473,7 +484,9 @@ type ShadowOptions struct {
 }
 
 type UpdateAccountInput struct {
+	UpstreamGroupGuard  *UpstreamGroupSyncGuard
 	ProxyMode           string // 受限写入在验权后选择代理。
+	Platform            string // Empty preserves the existing platform.
 	Name                string
 	Notes               *string
 	Type                string // Account type: oauth, setup-token, apikey
@@ -494,6 +507,7 @@ type UpdateAccountInput struct {
 	ExpiresAt             *int64
 	AutoPauseOnExpired    *bool
 	ProbeEnabled          *bool
+	GroupSyncEnabled      *bool
 	RateSyncEnabled       *bool
 	SkipMixedChannelCheck bool // 跳过混合渠道检查（用户已确认风险）
 }
@@ -663,6 +677,8 @@ type ProxyQualityCheckResult struct {
 	ExitIP         string                  `json:"exit_ip,omitempty"`
 	Country        string                  `json:"country,omitempty"`
 	CountryCode    string                  `json:"country_code,omitempty"`
+	Region         string                  `json:"region,omitempty"`
+	City           string                  `json:"city,omitempty"`
 	BaseLatencyMs  int64                   `json:"base_latency_ms,omitempty"`
 	PassedCount    int                     `json:"passed_count"`
 	WarnCount      int                     `json:"warn_count"`
@@ -792,6 +808,8 @@ type adminServiceImpl struct {
 	proxyHealth ProxyHealthCache
 	// proxyGroupRepo optional; used to return 404 for unknown proxy_group_id instead of FK 500.
 	proxyGroupRepo ProxyGroupRepository
+
+	userPlatformQuotaRepo UserPlatformQuotaRepository
 	// 分组平台变更后用来失效渠道缓存；可为 nil（缓存会在 TTL 到期后自然重建）
 	channelCacheInvalidator ChannelCacheInvalidator
 }
@@ -835,7 +853,12 @@ func NewAdminService(
 	compositeRouteRepo CompositeModelRouteRepository,
 	compositeResolver *CompositeRouteResolver,
 	channelCacheInvalidator ChannelCacheInvalidator,
+	quotaRepos ...UserPlatformQuotaRepository,
 ) AdminService {
+	var userPlatformQuotaRepo UserPlatformQuotaRepository
+	if len(quotaRepos) > 0 {
+		userPlatformQuotaRepo = quotaRepos[0]
+	}
 	return &adminServiceImpl{
 		cfg:                  cfg,
 		userRepo:             userRepo,
@@ -865,6 +888,7 @@ func NewAdminService(
 		compositeResolver:    compositeResolver,
 
 		channelCacheInvalidator: channelCacheInvalidator,
+		userPlatformQuotaRepo:   userPlatformQuotaRepo,
 	}
 }
 
@@ -900,6 +924,7 @@ func ProvideAdminService(
 	proxyGroupRepo ProxyGroupRepository,
 	channelCacheInvalidator ChannelCacheInvalidator,
 	lottery *LotteryService,
+	quotas UserPlatformQuotaRepository,
 ) AdminService {
 	svc := NewAdminService(
 		cfg, userRepo, groupRepo, accountRepo, proxyRepo, apiKeyRepo, redeemCodeRepo,
@@ -907,7 +932,7 @@ func ProvideAdminService(
 		proxyLatencyCache, authCacheInvalidator, entClient, settingService,
 		defaultSubAssigner, userSubRepo, privacyClientFactory, runtimeBlocker,
 		affiliateService, compositeRouteRepo, compositeResolver,
-		channelCacheInvalidator,
+		channelCacheInvalidator, quotas,
 	)
 	if impl, ok := svc.(*adminServiceImpl); ok && impl != nil {
 		impl.proxyGroupResolver = proxyGroupResolver

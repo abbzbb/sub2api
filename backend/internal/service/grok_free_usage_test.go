@@ -172,12 +172,12 @@ func TestHandleGrokAccountUpstreamErrorPersistsFreeUsageExhaustion(t *testing.T)
 	require.WithinDuration(t, repo.lastRateLimitResetAt, time.Unix(*stored.Tokens.ResetUnix, 0), time.Second)
 }
 
-func TestExtractUpstreamErrorCodeSupportsTopLevelCode(t *testing.T) {
+func TestGrokUpstreamErrorCodeSupportsTopLevelCode(t *testing.T) {
 	t.Parallel()
 
 	require.Equal(
 		t,
 		grokFreeUsageExhaustedErrorCode,
-		extractUpstreamErrorCode([]byte(`{"code":"subscription:free-usage-exhausted","error":"exhausted"}`)),
+		grokUpstreamErrorCode([]byte(`{"code":"subscription:free-usage-exhausted","error":"exhausted"}`)),
 	)
 }

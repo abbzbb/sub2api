@@ -165,7 +165,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
-		upstreamMsg := sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(respBody))
+		upstreamMsg := sanitizeUpstreamErrorMessage(grokUpstreamErrorMessage(respBody))
 		if upstreamMsg == "" {
 			upstreamMsg = fmt.Sprintf("xAI upstream returned status %d", resp.StatusCode)
 		}
@@ -980,11 +980,31 @@ func grokResponsesToolDedupKey(tool gjson.Result) string {
 	return "json:" + normalizeCompatSeedJSON(json.RawMessage(tool.Raw))
 }
 
+// A null object member needs a colon, optional JSON whitespace, then null.
+// Searching for "ull" avoids frequent 'n' bytes in long text. If the first
+// match is unrelated, a later null member must follow another colon. Leave
+// ambiguous matches (including quoted text) to the JSON decoder.
+func grokResponsesMayHaveNullMember(body []byte) bool {
+	const suffix = "ull"
+	i := bytes.Index(body, []byte(suffix))
+	if i < 0 {
+		return false
+	}
+	if i > 0 && body[i-1] == 'n' && bytes.HasSuffix(bytes.TrimRight(body[:i-1], " \t\r\n"), []byte(":")) {
+		return true
+	}
+	_, rest, found := bytes.Cut(body[i+len(suffix):], []byte(":"))
+	return found && bytes.Contains(rest, []byte(suffix))
+}
+
 // sanitizeGrokReasoningNullContent drops explicit JSON nulls from Responses
 // input items. xAI's untagged ModelInput decoder 422s on those fields.
 // Compaction items stay unmodified per the compact contract.
 func sanitizeGrokReasoningNullContent(body []byte) ([]byte, error) {
-	input := gjson.GetBytes(body, "input")
+	if !grokResponsesMayHaveNullMember(body) {
+		return body, nil
+	}
+	input := gjson.Get(openAIWSPayloadStringView(body), "input")
 	if !input.Exists() || (!input.IsArray() && !input.IsObject()) {
 		return body, nil
 	}
@@ -1427,7 +1447,7 @@ func (s *OpenAIGatewayService) describeGrokComposerImage(
 
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
-		upstreamMsg := sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(respBody))
+		upstreamMsg := sanitizeUpstreamErrorMessage(grokUpstreamErrorMessage(respBody))
 		if upstreamMsg == "" {
 			upstreamMsg = fmt.Sprintf("xAI image bridge upstream returned status %d", resp.StatusCode)
 		}
@@ -1598,7 +1618,7 @@ func buildGrokResponsesRequest(ctx context.Context, c *gin.Context, account *Acc
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(withOAuth429WireBody(ctx, body), http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -1617,7 +1637,7 @@ func buildGrokResponsesRequest(ctx context.Context, c *gin.Context, account *Acc
 	}
 	// 账号级请求头覆写最后应用，使配置值优先于上面的内置默认头；
 	// 打到官方 CLI 网关时身份头仍由共享传输层最终强制。
-	account.ApplyHeaderOverrides(req.Header)
+	account.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
 	return req, nil
 }
 
@@ -2079,7 +2099,7 @@ func grokRateLimitResetAtForAccount(account *Account, snapshot *xai.QuotaSnapsho
 	if previousResetAt.After(now) || now.Sub(previousResetAt) > grokRateLimitBackoffQuietPeriod {
 		return resetAt, true
 	}
-	previousCooldown := previousResetAt.Sub(*account.RateLimitedAt)
+	previousCooldown := grokHistoricalCooldown(account)
 	if previousCooldown <= 0 {
 		return resetAt, true
 	}
@@ -2576,7 +2596,7 @@ func (s *OpenAIGatewayService) persistGrokModelCooldown(
 		resetAt = now.Add(grokRateLimitFallbackCooldown)
 	}
 	reason := fmt.Sprintf("grok upstream status %d scoped to model", statusCode)
-	if message := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(responseBody))); message != "" {
+	if message := sanitizeUpstreamErrorMessage(strings.TrimSpace(grokUpstreamErrorMessage(responseBody))); message != "" {
 		reason += ": " + message
 	}
 	stateCtx, cancel := openAIAccountStateContext(ctx)
@@ -2691,7 +2711,7 @@ func markGrokAccountErrorState(
 	if ctx != nil && ctx.Err() != nil {
 		return false
 	}
-	message := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(responseBody)))
+	message := sanitizeUpstreamErrorMessage(strings.TrimSpace(grokUpstreamErrorMessage(responseBody)))
 	reason := fmt.Sprintf("grok upstream returned status %d", statusCode)
 	if message != "" {
 		reason += ": " + message

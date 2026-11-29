@@ -807,7 +807,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const add = wrapper.findAll('button').find(b => b.text() === 'admin.settings.webSearchEmulation.addProvider');
     await add!.trigger('click');
     const providerSelect = wrapper.findAll('select').find(s => s.find('option[value="deepseek"]').exists())!;
-    expect(providerSelect.findAll('option').map(o => o.attributes('value'))).toEqual(['brave', 'tavily', 'deepseek']);
+    expect(providerSelect.findAll('option').map(o => o.attributes('value'))).toEqual(['brave', 'tavily', 'deepseek', 'exa']);
     await providerSelect.setValue('deepseek');
     expect(wrapper.text()).toContain('admin.settings.webSearchEmulation.deepSeekHint');
     await wrapper.get('input[placeholder="admin.settings.webSearchEmulation.apiKeyPlaceholder"]').setValue('fictional-deepseek-key');
@@ -943,14 +943,12 @@ describe("admin SettingsView payment visible method controls", () => {
     await tabBadge("gateway").trigger("click");
     await flushPromises();
 
-    // Gateway has three independent announcements. Each dismissal removes only
-    // that notice and leaves the remaining notices in the normal tab flow.
-    expect(tabBadge("gateway").exists()).toBe(true);
-    await tabBadge("gateway").trigger("click");
-    await flushPromises();
-    expect(tabBadge("gateway").exists()).toBe(true);
-    await tabBadge("gateway").trigger("click");
-    await flushPromises();
+    // The four gateway notices each occupy their own place in tab flow.
+    for (let remaining = 3; remaining > 0; remaining--) {
+      expect(tabBadge("gateway").exists()).toBe(true);
+      await tabBadge("gateway").trigger("click");
+      await flushPromises();
+    }
     expect(tabBadge("gateway").exists()).toBe(false);
     expect(tabBadge("payment").exists()).toBe(true);
     expect(tabBar.querySelector("[style]")).toBeNull();
@@ -1181,6 +1179,44 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(showError).not.toHaveBeenCalled();
     expect(showSuccess).toHaveBeenCalledWith('admin.settings.settingsSaved');
     wrapper.unmount();
+  });
+
+  it.each([undefined, true, false])("Issue1081 defaults, saves and reloads multi-group policy %s", async enabled => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ...(enabled === undefined ? {} : { api_key_multi_group_enabled: enabled }) });
+    const wrapper = mountView();
+    await flushPromises();
+    const input = wrapper.get<HTMLInputElement>('#api-key-multi-group-enabled');
+    expect(input.element.checked).toBe(enabled !== false);
+    await input.setValue(false);
+    await wrapper.find('form').trigger('submit.prevent');
+    await flushPromises();
+    expect(updateSettings.mock.calls[0]?.[0]).toMatchObject({ api_key_multi_group_enabled: false });
+    wrapper.unmount();
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, api_key_multi_group_enabled: false });
+    const loaded = mountView();
+    await flushPromises();
+    expect(loaded.get<HTMLInputElement>('#api-key-multi-group-enabled').element.checked).toBe(false);
+    loaded.unmount();
+  });
+
+  it.each([0, 1])("Issue1081 dismisses either real settings badge entry %s persistently", async index => {
+    localStorage.setItem('sub2api:new-feature-notices:v1:41', JSON.stringify([NEW_FEATURE_NOTICES.protocolFeatureSwitches]));
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get('#settings-tab-features').trigger('click');
+    const badges = () => wrapper.findAllComponents(NewFeatureBadge)
+      .filter(b => b.props('noticeId') === NEW_FEATURE_NOTICES.apiKeyMultiGroupPolicy)
+      .flatMap(b => b.findAll('[data-testid="new-feature-badge"]'));
+    expect(badges()).toHaveLength(2);
+    await badges()[index]!.trigger('click');
+    expect(badges()).toHaveLength(0);
+    wrapper.unmount();
+    const reloaded = mountView();
+    await flushPromises();
+    expect(reloaded.findAllComponents(NewFeatureBadge)
+      .filter(b => [NEW_FEATURE_NOTICES.apiKeyMultiGroupPolicy, NEW_FEATURE_NOTICES.protocolFeatureSwitches].includes(b.props('noticeId')))
+      .flatMap(b => b.findAll('[data-testid="new-feature-badge"]'))).toHaveLength(0);
+    reloaded.unmount();
   });
 
   it("saves the BPS and Prism protocol switches", async () => {
