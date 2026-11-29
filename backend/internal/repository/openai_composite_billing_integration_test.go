@@ -21,7 +21,7 @@ func TestOpenAICompositeBillingUsesAccountPlatformAndDeduplicates(t *testing.T) 
 			cfg.Default.RateMultiplier = 1
 			svc := service.NewOpenAIGatewayService(
 				nil, nil, NewUsageLogRepository(client, repo.db), repo, nil, nil, nil, nil, cfg,
-				nil, nil, service.NewBillingService(cfg, nil), nil, nil, nil, nil,
+				nil, nil, service.NewBillingService(cfg, nil), nil, nil, nil, &service.DeferredService{},
 				nil, nil, nil, nil, nil, nil, nil,
 			)
 			user := &service.User{ID: seed.UserID, Balance: 100}
@@ -37,6 +37,9 @@ func TestOpenAICompositeBillingUsesAccountPlatformAndDeduplicates(t *testing.T) 
 					VideoCount: 1, VideoDurationSeconds: 6, VideoResolution: "720p",
 				}
 			}
+			_, err := repo.db.ExecContext(ctx, `INSERT INTO user_platform_quotas (user_id,platform,daily_limit_usd)
+				VALUES ($1,$2,100)`, user.ID, account.Platform)
+			require.NoError(t, err)
 			require.Empty(t, service.QuotaPlatform(ctx, key), "status/background contexts cannot resolve a composite group")
 			for attempt := 0; attempt < 2; attempt++ {
 				if mode == "cyber" {
@@ -50,13 +53,13 @@ func TestOpenAICompositeBillingUsesAccountPlatformAndDeduplicates(t *testing.T) 
 					}))
 				}
 			}
-			var state, platform string
-			var cost, balance float64
-			require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT state,payload->'command'->>'PlatformQuotaPlatform',
-				(payload->'command'->>'BalanceCost')::numeric FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, result.RequestID, key.ID).Scan(&state, &platform, &cost))
-			require.Equal(t, "complete", state)
-			require.Equal(t, account.Platform, platform)
+			var cost, balance, platformUsage float64
+			require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT actual_cost FROM usage_logs
+				WHERE request_id=$1 AND api_key_id=$2`, result.RequestID, key.ID).Scan(&cost))
 			require.Positive(t, cost)
+			require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT daily_usage_usd FROM usage_platform_quota_effective
+				WHERE user_id=$1 AND platform=$2`, user.ID, account.Platform).Scan(&platformUsage))
+			require.InDelta(t, cost, platformUsage, 1e-8, "two deliveries count once against the account platform")
 			require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, user.ID).Scan(&balance))
 			require.InDelta(t, 100-cost, balance, 1e-8, "two deliveries debit once")
 			var logs, claims int
