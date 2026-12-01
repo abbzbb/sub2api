@@ -1630,7 +1630,10 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 	// Candidate-list admission evaluates the account override before hydrating
 	// the full account. Dropping it silently falls back to the platform threshold.
 	keys := []string{
-		"base_url", "auth_mode", service.DeepSeekResponsesImageFieldCredential, service.GeminiExplicitCacheUpstreamCredentialKey, service.GeminiExplicitCacheUpstreamMaxTTLCredentialKey,
+		// Gemini 显式缓存的候选过滤依赖官方地址、Vertex 认证方式和上游网关的缓存声明。
+		"base_url", "api_base_urls", "api_protocol", "account_mode", "auth_mode",
+		service.GeminiExplicitCacheUpstreamCredentialKey, service.GeminiExplicitCacheUpstreamMaxTTLCredentialKey,
+		service.DeepSeekResponsesImageFieldCredential,
 		// OpenAI 端点能力集必须进投影：候选过滤按 SupportsOpenAIEndpointCapability 判
 		// capability_mismatch，而 Seedance 分支直接读该键、不走「未配置即放行」。
 		// 裁掉后 Seedance 账号在选号阶段必然被剔除，表现为 /v1/models 能列出模型、
@@ -1718,6 +1721,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_ws_force_http",
 		"openai_responses_mode",
 		"openai_responses_supported",
+		"deepseek_tools_supported", "deepseek_tools_mode",
 		// 透传开关必须进投影：候选过滤(ListSchedulableAccounts)读的是本投影，
 		// 而 Account.IsModelSupported 靠 extra 上的这两个键短路 model_mapping 白名单。
 		// 裁掉它们，透传账号在选号阶段会退回按(常为过期的)白名单判定并被误判为

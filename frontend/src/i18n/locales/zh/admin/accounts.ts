@@ -1,5 +1,7 @@
 export default {
+
     accounts: {
+      statsRead: {"failed": "用量加载失败，请重试", "missing": "部分账号用量未返回，请重试", "retry": "重试", "updated": "更新于 {time}", "stale": "显示上次数据，尚未更新", "lifetimePending": "累计用量更新中", "lifetimeStale": "累计用量已过期", "lifetimeUnknown": "累计用量暂不可用"},
       domesticRouteAutoSchedule: '国模线路测试自动调度',
       domesticRouteAutoScheduleHint: '每小时沿此账号的出口发送一次短流式请求，可能消耗上游额度。首字低于 3 秒开启调度，达到 3 秒、超时或上游失败时关闭。暂停调度期间继续复测。',
       platformSwitch: {
@@ -1635,6 +1637,9 @@ export default {
           idleTimeoutHint: '会话空闲超时后自动释放'
         },
         rpmLimit: {
+          strictBaseRpmHint: '每分钟最大请求数，留空使用 200；关闭开关可取消限制。',
+          invalidLimit: 'RPM 限制须为 0–10000 的整数',
+          editOpenaiHint: '单账号每分钟请求上限，未配置时默认 0（关闭）。保存后生效；达到上限暂停调度，下一分钟自动恢复。',
           label: 'RPM 限制',
           hint: '限制每分钟请求数量，保护上游账号',
           openaiHint: '仅限制 OpenAI OAuth：按自然分钟计数，达到上限后暂停调度，下一分钟自动恢复；粘性请求也受限，已准入的失败请求不退还次数。',

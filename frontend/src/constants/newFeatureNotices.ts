@@ -4,6 +4,8 @@
  * browser; use a new ID to announce the feature again in a later release.
  */
 export const NEW_FEATURE_NOTICES = {
+  oauthInitialRPM: 'oauth-initial-rpm-20261201',
+  accountRPMDefault: 'account-rpm-default-200-20261201',
   channelResponseModel: 'channel-response-model-20261129',
   accountUpstreamErrors: 'account-upstream-errors-20261129',
   proxyExitObservation: 'proxy-exit-observation-20261129',
@@ -73,7 +75,9 @@ export const NEW_FEATURE_NOTICES = {
   keyRiskSources: 'key-risk-per-key-source-restriction-initial-announcement',
   mistralBudgetUsage: 'mistral-budget-usage-initial-announcement',
   deepSeekSearch: 'deepseek-search-provider-initial-announcement',
+  deepSeekToolPricing: 'group-deepseek-tool-pricing-initial-announcement',
   groupAntiDistillation: 'group-openai-anti-distillation-initial-announcement',
+  groupNonStreamAntiDistillation: 'group-nonstream-scoped-anti-distillation-v2',
   channelPricingTransfer: 'channel-pricing-import-export-initial-announcement',
   channelPricingListActions: 'channel-pricing-list-actions-initial-announcement',
   smartOpsSidebar: 'smart-ops-sidebar-visibility-initial-announcement',
@@ -112,4 +116,7 @@ export const NEW_FEATURE_NOTICES = {
   openaiAccountMultiProxy: '2026-11-16-openai-account-multi-proxy',
   cacheTtlBillingFromRequest: 'anthropic-apikey-cache-ttl-billing-from-request-initial-announcement',
   accountProbePenalty: 'account-claude-probe-penalty-initial-announcement',
+  resendEmailProvider: 'resend-transactional-email-provider-v1',
+  ipRiskManagedWhitelist: 'ip-risk-managed-whitelist-v1',
+  ipRiskAccessRecords: 'ip-risk-access-records-tab-v1',
 } as const

@@ -23,6 +23,8 @@ describe('NewFeatureBadge', () => {
 
 
   it.each([
+    ['non-streaming group protection', NEW_FEATURE_NOTICES.groupNonStreamAntiDistillation],
+    ['Resend email provider', NEW_FEATURE_NOTICES.resendEmailProvider],
     ['channelResponseModel', NEW_FEATURE_NOTICES.channelResponseModel],
     ['accountUpstreamErrors', NEW_FEATURE_NOTICES.accountUpstreamErrors],
     ['proxyExitObservation', NEW_FEATURE_NOTICES.proxyExitObservation],
@@ -80,6 +82,8 @@ describe('NewFeatureBadge', () => {
     ['Ciallo manual greeting test', NEW_FEATURE_NOTICES.ciallo],
     ['AI operations proposal cancellation', NEW_FEATURE_NOTICES.aiOpsProposalCancel],
     ['400 encrypted history recovery', NEW_FEATURE_NOTICES.openai400OmitEncryptedHistory],
+    ['managed IP whitelist', NEW_FEATURE_NOTICES.ipRiskManagedWhitelist],
+    ['IP access records tab', NEW_FEATURE_NOTICES.ipRiskAccessRecords],
   ])('keeps %s dismissal shared and persistent across feature announcements', async (_feature, noticeId) => {
     const pinia = createPinia()
     setActivePinia(pinia)

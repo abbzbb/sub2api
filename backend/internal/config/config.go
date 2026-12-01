@@ -1324,6 +1324,10 @@ type GatewayConfig struct {
 	// CodexGatewayPin shares qualified source routing cookies with selected targets.
 	// Disabled by default; applies only to ChatGPT HTTP Responses requests.
 	CodexGatewayPin CodexGatewayPinConfig `mapstructure:"codex_gateway_pin"`
+	// DeepSeek charges per page at upload time and omits the page count. These uploads are unbilled by the gateway.
+	AllowUnbilledDeepseekDocumentParsing bool  `mapstructure:"allow_unbilled_deepseek_document_parsing"`
+	DeepseekFileMaxCount                 int   `mapstructure:"deepseek_file_max_count"`
+	DeepseekFileMaxBytes                 int64 `mapstructure:"deepseek_file_max_bytes"`
 	// MinOutputTokens is the minimum max_output_tokens used when
 	// converting Chat Completions or Anthropic requests to Responses.
 	MinOutputTokens int `mapstructure:"min_output_tokens"`
@@ -2948,6 +2952,9 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_response_header_timeout", 0)
 	viper.SetDefault("gateway.disable_openai_transport_error_cooldown", false)
 	viper.SetDefault("gateway.grok_response_header_timeout", 120)
+	viper.SetDefault("gateway.allow_unbilled_deepseek_document_parsing", false)
+	viper.SetDefault("gateway.deepseek_file_max_count", DefaultDeepseekFileMaxCount)
+	viper.SetDefault("gateway.deepseek_file_max_bytes", DefaultDeepseekFileMaxBytes)
 	viper.SetDefault("gateway.openai_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.openai_plugin_sse_early_events_enabled", false)
 	viper.SetDefault("gateway.openai_upload_timeout_seconds", 0)
@@ -3291,6 +3298,9 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if _, _, err := c.Gateway.DeepseekFileQuota(); err != nil {
+		return err
+	}
 	if _, err := upstreamroute.New(c.Gateway.UpstreamRouting); err != nil {
 		return fmt.Errorf("gateway.upstream_routing: %w", err)
 	}

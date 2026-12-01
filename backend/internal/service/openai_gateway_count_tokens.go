@@ -53,6 +53,7 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 	if account.gatewayProtocolsPending() {
 		return ErrGatewayProtocolsPending
 	}
+	body = filterDeepSeekRequest(body, account)
 	if account == nil {
 		writeOpenAIResponsesInputTokensError(c, http.StatusServiceUnavailable, "api_error", "No available OpenAI accounts")
 		return fmt.Errorf("responses input_tokens: missing account")
@@ -270,6 +271,7 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 	if account.gatewayProtocolsPending() {
 		return ErrGatewayProtocolsPending
 	}
+	body = filterDeepSeekRequest(body, account)
 	if account == nil {
 		writeAnthropicCountTokensError(c, http.StatusServiceUnavailable, "api_error", "No available OpenAI accounts")
 		return fmt.Errorf("count_tokens: missing account")
