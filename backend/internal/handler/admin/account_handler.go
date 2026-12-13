@@ -1158,6 +1158,10 @@ func (h *AccountHandler) Create(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if err := service.ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(req.Platform, req.Extra); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	if req.RateMultiplier != nil && *req.RateMultiplier < 0 {
 		response.BadRequest(c, "rate_multiplier must be >= 0")
 		return
@@ -1400,7 +1404,8 @@ func (h *AccountHandler) Update(c *gin.Context) {
 
 // scheduleOpenAIResponsesProbe 异步触发 OpenAI APIKey 账号的 Responses API 能力探测。
 //
-// 仅对 platform=openai && type=apikey 账号生效；其他账号无操作。
+// 仅对 platform=openai / 国产供应商 / ollama_cloud && type=apikey 账号生效；其他账号
+// 无操作（国产与 ollama_cloud 在探针内按协议直接落标，不发网络请求）。
 // 探测本身在 goroutine 中执行（会发一次 HTTP 请求到上游），不会阻塞
 // 当前请求。探测错误仅记录日志，不向上下文传播：探测失败时标记保持缺失，
 // 网关会按"现状即证据"默认走 Responses。
@@ -1521,9 +1526,34 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	}
 }
 
+// GetPelicanQuestionBank returns the editable bank, including the defaults on first use.
+func (h *AccountHandler) GetPelicanQuestionBank(c *gin.Context) {
+	bank, err := h.accountTestService.PelicanQuestionBank(c.Request.Context(), time.Time{})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, bank)
+}
+
+func (h *AccountHandler) UpdatePelicanQuestionBank(c *gin.Context) {
+	var input service.PelicanQuestionBank
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 5<<20)
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.BadRequest(c, "Invalid question bank")
+		return
+	}
+	bank, err := h.accountTestService.UpdatePelicanQuestionBank(c.Request.Context(), input)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, bank)
+}
+
 // PreparePelicanQuestion allocates a comparison round without contacting an upstream.
 func (h *AccountHandler) PreparePelicanQuestion(c *gin.Context) {
-	cfg, err := service.NewPelicanQuestion()
+	cfg, err := h.accountTestService.NewPelicanQuestion(c.Request.Context())
 	if err != nil {
 		response.InternalError(c, "Unable to prepare pelican question")
 		return
@@ -1566,9 +1596,9 @@ func (h *AccountHandler) PelicanTest(c *gin.Context) {
 		return
 	}
 	if req.PromptMode == service.PelicanPromptModeRandom {
-		cfg, err := service.ResolveManualPelicanQuestion(req.PelicanQuestion)
+		cfg, err := h.accountTestService.ResolveManualPelicanQuestion(c.Request.Context(), req.PelicanQuestion)
 		if err != nil {
-			response.BadRequest(c, err.Error())
+			response.ErrorFrom(c, err)
 			return
 		}
 		req.Prompt = cfg.ActualPrompt
@@ -1920,6 +1950,10 @@ func (h *AccountHandler) ApplyOAuthCredentials(c *gin.Context) {
 		return
 	}
 	if err := service.ValidateOpenAILongContextBillingExtra(existing.Platform, req.Extra); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if err := service.ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra(existing.Platform, existing.Type, req.Extra); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -2378,6 +2412,10 @@ func (h *AccountHandler) BatchCreate(c *gin.Context) {
 	}
 	for _, item := range req.Accounts {
 		if err := service.ValidateOpenAILongContextBillingExtra(item.Platform, item.Extra); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if err := service.ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(item.Platform, item.Extra); err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
@@ -3304,6 +3342,19 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 	// TypeSafe accounts serve only the native System One model.
 	if account.IsTypeSafe() {
 		response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
+		return
+	}
+
+	if account.IsOllamaCloud() && len(account.GetModelMapping()) == 0 {
+		allowed := account.GetOllamaCloudOutboundModels()
+		if len(allowed) == 0 {
+			allowed = service.DefaultOllamaCloudModelIDs()
+		}
+		models := make([]claude.Model, 0, len(allowed))
+		for _, id := range allowed {
+			models = append(models, claude.Model{ID: id, Type: "model", DisplayName: id})
+		}
+		response.Success(c, models)
 		return
 	}
 

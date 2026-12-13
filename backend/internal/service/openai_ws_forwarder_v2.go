@@ -266,24 +266,6 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, wrapOpenAIWSFallback("codex_ticket_unavailable", pinErr)
 	}
 	defer releaseHarvest()
-	// A bound ticket already supplied the complete Cookie pair and pinned exit.
-	// Do not acquire a second lease or overlay a gateway cookie on that bundle.
-	if anchor != nil && anchor.connID == "" && (!s.UnifiedAstraTicketsEnabled(ctx) || s.boundCodexTicketFromHeader(ctx, wsHeaders, account) == nil) {
-		if pool, ok := s.httpUpstream.(interface {
-			CodexGatewayPinWSRequest(context.Context, http.Header, string, int64, int) (string, string, func(), error)
-		}); ok {
-			route, effectiveProxy, releaseRoute, err := pool.CodexGatewayPinWSRequest(ctx, wsHeaders, proxyURL, account.ID, account.Concurrency)
-			if err != nil {
-				return nil, s.astraRouteFailover(ctx, account, err)
-			}
-			defer releaseRoute()
-			proxyURL = effectiveProxy
-			anchor.cookie = route
-			if route != "" {
-				replaceCodexWSAnchorCookie(wsHeaders, route)
-			}
-		}
-	}
 
 	if anchor != nil {
 		if anchor.connID != "" {
@@ -407,7 +389,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			!c.Writer.Written() && !IsResponseCommitted(c) && turnState == "" &&
 			ctx.Value(openAIWSHandshakeReplayKey{}) == true &&
 			OpenAIWSAgentRecoveryCanRetry(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) && codexWSAnchorFromContext(ctx) == nil &&
-			openAIWSHandshakePayloadPortable(payloadAsJSONBytes(payload)) &&
+			s.openAIWSAccountReplayPayloadPortable(payloadAsJSONBytes(payload)) &&
 			errors.As(err, &dialErr) && dialErr != nil &&
 			(isOpenAIExplicitAccountCredential401(dialErr.StatusCode, dialErr.ResponseHeaders, dialErr.ResponseBody) ||
 				isOpenAIExplicitQuota429(dialErr.StatusCode, dialErr.ResponseHeaders, dialErr.ResponseBody)) {
@@ -759,6 +741,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		pendingFlushEvents = 0
 		lastFlushAt = time.Now()
 	}
+	var frameBuf []byte
 	emitStreamMessage := func(message []byte, forceFlush bool) {
 		if clientDisconnected {
 			return
@@ -766,10 +749,17 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		if accelerateHTTPSSE && !wroteDownstream {
 			publishHandshakeTurnState()
 		}
-		frame := make([]byte, 0, len(message)+8)
-		frame = append(frame, "data: "...)
+		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(message); ok {
+			message = stripped
+		}
+		needed := len(message) + 8
+		if cap(frameBuf) < needed {
+			frameBuf = make([]byte, 0, needed)
+		}
+		frame := append(frameBuf[:0], "data: "...)
 		frame = append(frame, message...)
 		frame = append(frame, '\n', '\n')
+		frameBuf = frame
 		n, wErr := c.Writer.Write(frame)
 		if wErr == nil && n == len(frame) {
 			wroteDownstream = true
@@ -815,10 +805,12 @@ readLoop:
 		markClientRequestCanceled()
 		var message []byte
 		var readErr error
+		messageJSONValid := false
 		readUsedDetachedContext := upstreamReadDetached
 		if len(pendingJSONDocuments) > 0 {
 			message = pendingJSONDocuments[0]
 			pendingJSONDocuments = pendingJSONDocuments[1:]
+			messageJSONValid = true
 		} else {
 			currentReadTimeout := readTimeout
 			if clientDisconnected && !clientDisconnectDrainStartedAt.IsZero() {
@@ -833,7 +825,9 @@ readLoop:
 			}
 			message, readErr = lease.ReadMessageWithContextTimeout(upstreamReadCtx, currentReadTimeout)
 			if readErr == nil {
-				if documents, repaired := splitOpenAIConcatenatedJSONDocuments(message); repaired {
+				if json.Valid(message) {
+					messageJSONValid = true
+				} else if documents, repaired := splitOpenAIConcatenatedJSONDocuments(message); repaired {
 					logOpenAIWSModeInfo(
 						"concatenated_json_repaired account_id=%d conn_id=%s documents=%d bytes=%d",
 						account.ID,
@@ -843,11 +837,12 @@ readLoop:
 					)
 					message = documents[0]
 					pendingJSONDocuments = append(pendingJSONDocuments, documents[1:]...)
+					messageJSONValid = true
 				}
 			}
 		}
 		markClientRequestCanceled()
-		if readErr == nil && !json.Valid(message) {
+		if readErr == nil && !messageJSONValid {
 			eventType, _, _ := parseOpenAIWSEventEnvelope(message)
 			if eventType == "" {
 				eventType = "unknown"
@@ -1016,7 +1011,7 @@ readLoop:
 				ctx.Value(openAIWSHandshakeReplayKey{}) == true &&
 				OpenAIWSAgentRecoveryCanRetry(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) &&
 				codexWSAnchorFromContext(ctx) == nil && regionalMeterAttemptFrom(ctx) == nil &&
-				openAIWSStreamQuotaReplayStatus(message) && openAIWSHandshakePayloadPortable(payloadAsJSONBytes(payload)) {
+				openAIWSStreamQuotaReplayStatus(message) && s.openAIWSAccountReplayPayloadPortable(payloadAsJSONBytes(payload)) {
 				// Do not publish A's buffered control frames or handshake state to
 				// B. Known usage stays attached to A; absence of usage stays unknown.
 				// The handler now owns the final wire format, including JSON if
@@ -1259,7 +1254,7 @@ readLoop:
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
-		c.Data(http.StatusOK, "application/json", finalResponse)
+		c.Data(http.StatusOK, "application/json", stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse))
 	} else {
 		flushStreamWriter(true)
 	}

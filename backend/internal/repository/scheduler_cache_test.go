@@ -235,3 +235,16 @@ func TestSchedulerMetadataAccountKeepsGrokRecoveryAndPaidIdentity(t *testing.T) 
 		require.Empty(t, metadata.GetCredential("access_token"))
 	})
 }
+
+func TestSchedulerMetadataPreservesOpenAIPoolWeight(t *testing.T) {
+	account := service.Account{
+		ID: 1, Platform: service.PlatformOpenAI,
+		Extra: map[string]any{service.OpenAIPoolWeightExtraKey: 3, "private_test_note": "not needed for selection"},
+	}
+	_, meta, err := marshalSchedulerCacheAccount(account)
+	require.NoError(t, err)
+	var projected service.Account
+	require.NoError(t, json.Unmarshal(meta, &projected))
+	require.Equal(t, account.OpenAIPoolWeight(), projected.OpenAIPoolWeight())
+	require.NotContains(t, projected.Extra, "private_test_note")
+}

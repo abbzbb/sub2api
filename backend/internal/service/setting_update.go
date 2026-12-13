@@ -319,6 +319,17 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		updates[SettingKeyLinuxDoConnectClientSecret] = settings.LinuxDoConnectClientSecret
 	}
 
+	updates[SettingKeyQQConnectEnabled] = strconv.FormatBool(settings.QQConnectEnabled)
+	updates[SettingKeyQQConnectAppID] = settings.QQConnectAppID
+	updates[SettingKeyQQConnectRedirectURL] = settings.QQConnectRedirectURL
+	if settings.QQConnectAppKey != "" {
+		updates[SettingKeyQQConnectAppKey] = settings.QQConnectAppKey
+	}
+
+	if settings.QQConnectFrontendRedirectURL != "" {
+		updates[SettingKeyQQConnectFrontendRedirectURL] = settings.QQConnectFrontendRedirectURL
+	}
+
 	// DingTalk Connect OAuth 登录
 	updates[SettingKeyDingTalkConnectEnabled] = strconv.FormatBool(settings.DingTalkConnectEnabled)
 	updates[SettingKeyDingTalkConnectClientID] = settings.DingTalkConnectClientID
@@ -528,6 +539,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 
 	// Subscription feature switch
 	updates[SettingKeySubscriptionEnabled] = strconv.FormatBool(settings.SubscriptionEnabled)
+	updates[SettingKeyAPIKeyGroupQualityRoutingEnabled] = strconv.FormatBool(settings.APIKeyGroupQualityRoutingEnabled)
 	updates[SettingKeyAPIKeyMultiGroupEnabled] = strconv.FormatBool(settings.APIKeyMultiGroupEnabled)
 
 	// Model plaza feature switches + description
@@ -561,6 +573,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 
 	// Affiliate (邀请返利) feature switch
 	updates[SettingKeyAffiliateEnabled] = strconv.FormatBool(settings.AffiliateEnabled)
+	updates[SettingKeyAgentResellerEnabled] = strconv.FormatBool(settings.AgentResellerEnabled)
 
 	// 风控中心功能开关
 	updates[SettingKeyRiskControlEnabled] = strconv.FormatBool(settings.RiskControlEnabled)
@@ -576,7 +589,19 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	}
 	updates[SettingKeyCyberSessionIdentityStrictEnabled] = strconv.FormatBool(settings.CyberSessionIdentityStrictEnabled)
 
-	// Claude Code version check
+	// 个人余额合并结算
+	mergeUserIDs, err := NormalizeBalanceMergeSettlementUserIDs(settings.BalanceMergeSettlementUserIDs)
+	if err != nil {
+		return nil, infraerrors.BadRequest("INVALID_BALANCE_MERGE_SETTLEMENT", err.Error())
+	}
+	settings.BalanceMergeSettlementUserIDs = mergeUserIDs
+	updates[SettingKeyBalanceMergeSettlementEnabled] = strconv.FormatBool(settings.BalanceMergeSettlementEnabled)
+	mergeUserIDsJSON, err := json.Marshal(mergeUserIDs)
+	if err != nil {
+		return nil, err
+	}
+	updates[SettingKeyBalanceMergeSettlementUserIDs] = string(mergeUserIDsJSON)
+
 	updates[SettingKeyMinClaudeCodeVersion] = settings.MinClaudeCodeVersion
 	updates[SettingKeyMaxClaudeCodeVersion] = settings.MaxClaudeCodeVersion
 
@@ -723,6 +748,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		updates[SettingKeyAccountSchedulingThresholds] = string(blob)
 	}
 
+	updates[SettingKeyErrorRequestsBalanceMode] = NormalizeErrorRequestsBalanceMode(settings.ErrorRequestsBalanceMode)
 	updates[SettingKeyAllowUserViewErrorRequests] = strconv.FormatBool(settings.AllowUserViewErrorRequests)
 	updates[SettingKeyUsageShowLongContextBadge] = strconv.FormatBool(settings.UsageShowLongContextBadge)
 	updates[SettingKeyUsageShowCacheRate] = strconv.FormatBool(settings.UsageShowCacheRate)

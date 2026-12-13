@@ -1237,6 +1237,7 @@ func TestBuildCodexModelsManifestForGroupLoadsAccountsOnce(t *testing.T) {
 	require.Contains(t, repo.platforms, PlatformGrok)
 	require.Contains(t, repo.platforms, PlatformDeepseek)
 	require.Contains(t, repo.platforms, PlatformMiniMax)
+	require.Contains(t, repo.platforms, PlatformOllamaCloud)
 	require.Contains(t, repo.platforms, PlatformOpenCodeGo)
 	require.Contains(t, repo.platforms, PlatformCommandCode)
 	require.NotContains(t, repo.platforms, PlatformComposite)
@@ -1419,10 +1420,13 @@ func TestBuildGroupConfiguredCodexModelsManifestUsesAdministratorConfiguration(t
 	require.EqualValues(t, 1_000_000, models[0]["context_window"])
 	require.Equal(t, codexModelsManifestBodyETag(manifest.Body), manifest.ETag)
 
+	// Generated manifests carry a weak ETag; the strong form of the same tag
+	// must still revalidate.
+	require.True(t, strings.HasPrefix(manifest.ETag, "W/"))
 	notModified, configured, err := svc.BuildGroupConfiguredCodexModelsManifest(
 		context.Background(),
 		group,
-		"W/"+manifest.ETag,
+		strings.TrimPrefix(manifest.ETag, "W/"),
 	)
 	require.NoError(t, err)
 	require.True(t, configured)
@@ -2152,7 +2156,7 @@ func TestFetchCodexModelsManifestAPIKeyCustomUpstream(t *testing.T) {
 	if gotRequest.Method != http.MethodGet {
 		t.Errorf("method: got %q", gotRequest.Method)
 	}
-	if gotRequest.URL.String() != "https://upstream.example/v1/models?client_version=0.144.0" {
+	if gotRequest.URL.String() != "https://upstream.example/v1/models?client_version=0.144.0&format=codex" {
 		t.Errorf("request URL: got %q", gotRequest.URL.String())
 	}
 	if gotRequest.Header.Get("Authorization") != "Bearer sk-upstream" {
@@ -3343,7 +3347,7 @@ func TestFetchCodexModelsManifestAPIKeyPreservesBaseURLQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchCodexModelsManifest returned error: %v", err)
 	}
-	if gotURL != "https://upstream.example/v1/models?client_version=0.144.0&tenant=acme" {
+	if gotURL != "https://upstream.example/v1/models?client_version=0.144.0&format=codex&tenant=acme" {
 		t.Errorf("request URL: got %q", gotURL)
 	}
 }

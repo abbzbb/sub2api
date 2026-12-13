@@ -251,6 +251,8 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 	if s.groupRouter == nil || s.localAuth != nil {
 		return nil, infraerrors.ServiceUnavailable("MULTI_GROUP_ROUTING_UNAVAILABLE", "Multi-group routing is unavailable on this gateway")
 	}
+	// Capacity probes run before admission installs the request constraints.
+	ctx = WithAPIKeyGroupConstraint(ctx, key)
 	var candidates []apiKeyGroupCandidate
 	now := time.Now()
 	var lastErr error
@@ -334,6 +336,12 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 			return nil, lastErr
 		}
 		return nil, infraerrors.Forbidden("NO_ELIGIBLE_API_KEY_GROUP", "No selected group permits this request or has usable billing entitlement")
+	}
+	if selected, handled, err := s.qualityRouteGroup(ctx, key, candidates, models, kind); handled {
+		if selected != nil || err != nil {
+			return selected, err
+		}
+		return nil, infraerrors.ServiceUnavailable("NO_AVAILABLE_API_KEY_GROUP", "No selected group currently has accounts available for this model")
 	}
 	// Shuffle before stable sorting so exact ties share traffic.
 	rand.Shuffle(len(candidates), func(i, j int) { candidates[i], candidates[j] = candidates[j], candidates[i] })

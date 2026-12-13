@@ -58,7 +58,7 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 	}
 
 	// 2. Convert CC → Responses → Anthropic (chained conversion)
-	responsesReq, err := chatCompletionsToResponses(s.cfg, &ccReq)
+	responsesReq, err := chatCompletionsToAnthropicResponses(s.cfg, &ccReq)
 	if err != nil {
 		return nil, rejectGatewayRequest(c, writeChatCompletionsError, "Failed to convert request", fmt.Errorf("convert chat completions to responses: %w", err))
 	}
@@ -87,6 +87,8 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 	// 上游恒为流式，非流式由缓冲路径组装）。
 	anthropicReq.Stream = true
 	reqStream := true
+
+	applyChatCompletionsAnthropicAutoCache(account, upstreamModel, body, anthropicReq)
 
 	logger.L().Debug("openai chat_completions: forwarding via native anthropic endpoint",
 		zap.Int64("account_id", account.ID),
@@ -242,7 +244,8 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
 		if !streamStatus.clientDisconnected {
-			writeChatCompletionsError(c, http.StatusBadGateway, failure.errType, failure.message)
+			errType, message := clientFacingUpstreamErrorPayload(failure.errType, failure.message, extractCompatFailurePayload(failure.err))
+			writeChatCompletionsError(c, http.StatusBadGateway, errType, message)
 		}
 		return resultWithUsage(), failure.err
 	}
@@ -517,6 +520,11 @@ func writeNativeAnthropicSemanticFailure(c *gin.Context, payload []byte, model s
 		body["type"] = "error"
 	}
 	safeBody, _ := json.Marshal(body)
+	clientMessage := message
+	if redacted, leaked := redactClientVisibleErrorBody(payload); leaked {
+		safeBody = redacted
+		clientMessage = clientFacingUpstreamUnavailableMessage
+	}
 	if c.Writer.Written() {
 		if contextRejected {
 			// The code establishes a request rejection even if the provider's
@@ -530,7 +538,7 @@ func writeNativeAnthropicSemanticFailure(c *gin.Context, payload []byte, model s
 			MarkOpsStreamFailure(c, errType, code, message, status)
 		}
 		if strings.Contains(c.Request.URL.Path, "/responses") {
-			_, _ = fmt.Fprint(c.Writer, buildOpenAIResponseFailedSSE("", model, time.Now().Unix(), safeBody, message))
+			_, _ = fmt.Fprint(c.Writer, buildOpenAIResponseFailedSSE("", model, time.Now().Unix(), safeBody, clientMessage))
 		} else {
 			_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", safeBody)
 		}

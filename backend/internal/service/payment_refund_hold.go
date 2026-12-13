@@ -26,8 +26,23 @@ func (s *PaymentService) reserveRefundDeduction(ctx context.Context, tx *dbent.T
 		return nil
 	}
 	if state.DeductionType == payment.DeductionTypeBalance && state.BalanceToDeduct > 0 {
-		n, err := tx.User.Update().Where(user.IDEQ(p.Order.UserID), user.DeletedAtIsNil(), user.BalanceGTE(state.BalanceToDeduct)).
-			AddBalance(-state.BalanceToDeduct).AddFrozenBalance(state.BalanceToDeduct).Save(ctx)
+		// Deduct under the wallet lock so pending usage is accounted for even if
+		// it arrived after preview. Freeze the same amount in this transaction.
+		reserve := tx.User.Update().Where(user.IDEQ(p.Order.UserID), user.DeletedAtIsNil())
+		if repo, ok := s.userRepo.(interface {
+			DeductRefundBalance(context.Context, int64, float64, bool) (float64, error)
+		}); ok {
+			deducted, err := repo.DeductRefundBalance(dbent.NewTxContext(ctx, tx), p.Order.UserID, state.BalanceToDeduct, false)
+			if err != nil {
+				return err
+			}
+			if deducted != state.BalanceToDeduct {
+				return infraerrors.Conflict("REFUND_BALANCE_CHANGED", "balance changed before refund reservation; prepare refund again")
+			}
+		} else {
+			reserve.Where(user.BalanceGTE(state.BalanceToDeduct)).AddBalance(-state.BalanceToDeduct)
+		}
+		n, err := reserve.AddFrozenBalance(state.BalanceToDeduct).Save(ctx)
 		if err != nil {
 			return err
 		}

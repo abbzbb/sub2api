@@ -270,6 +270,32 @@ func TestLoadSimpleModeKeyRateLimitEnabledFromEnvironment(t *testing.T) {
 	require.True(t, cfg.SimpleModeKeyRateLimitEnabled)
 }
 
+func TestLoadSimpleModeGroupIsolation(t *testing.T) {
+	for _, tt := range []struct {
+		name, mode, yaml, env string
+		shared, isolated      bool
+	}{
+		{"default", RunModeSimple, "", "", true, false},
+		{"yaml with empty env", RunModeSimple, "simple_mode:\n  group_isolation: true\n", "", false, true},
+		{"env opt-in", RunModeSimple, "", "true", false, true},
+		{"explicit opt-out", RunModeSimple, "simple_mode:\n  group_isolation: true\n", "false", true, false},
+		{"standard", RunModeStandard, "", "true", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetViperWithJWTSecret(t)
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.yaml), 0o600))
+			t.Setenv("CONFIG_FILE", path)
+			t.Setenv("RUN_MODE", tt.mode)
+			t.Setenv("SIMPLE_MODE_GROUP_ISOLATION", tt.env)
+			cfg, err := Load()
+			require.NoError(t, err)
+			require.Equal(t, tt.shared, cfg.UsesSharedSimpleModePool())
+			require.Equal(t, tt.isolated, cfg.SimpleModeGroupIsolationEnabled())
+		})
+	}
+}
+
 func TestLoadRedisUsernameFromEnvironment(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("REDIS_USERNAME", "app-user")
@@ -727,8 +753,8 @@ func TestLoadDefaultOpenAIWSConfig(t *testing.T) {
 	if !cfg.Gateway.OpenAIWS.HTTPBridgeEnabled {
 		t.Fatalf("Gateway.OpenAIWS.HTTPBridgeEnabled = false, want true")
 	}
-	if cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes != 15*1024*1024 {
-		t.Fatalf("Gateway.OpenAIWS.HTTPBridgeThresholdBytes = %d, want %d", cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes, 15*1024*1024)
+	if cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes != 0 {
+		t.Fatalf("Gateway.OpenAIWS.HTTPBridgeThresholdBytes = %d, want 0 (follow upstream)", cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes)
 	}
 	if cfg.Gateway.OpenAIWS.RetryBackoffInitialMS != 120 {
 		t.Fatalf("Gateway.OpenAIWS.RetryBackoffInitialMS = %d, want 120", cfg.Gateway.OpenAIWS.RetryBackoffInitialMS)
@@ -1064,6 +1090,8 @@ func TestLoadDefaultSecurityToggles(t *testing.T) {
 		"api.kimi.ai",
 		"api.moonshot.ai",
 		"api.moonshot.cn",
+		"ollama.com",
+		"www.ollama.com",
 	}
 	hostSet := make(map[string]struct{}, len(cfg.Security.URLAllowlist.UpstreamHosts))
 	for _, h := range cfg.Security.URLAllowlist.UpstreamHosts {
@@ -1079,7 +1107,7 @@ func TestLoadDefaultSecurityToggles(t *testing.T) {
 		RequireAllowlist: true,
 		AllowPrivate:     cfg.Security.URLAllowlist.AllowPrivateHosts,
 	}
-	for _, host := range []string{"api.kimi.com", "api.kimi.ai"} {
+	for _, host := range []string{"api.kimi.com", "api.kimi.ai", "ollama.com", "www.ollama.com"} {
 		target := "https://" + host + "/coding/v1/usages"
 		normalized, err := urlvalidator.ValidateHTTPSURL(target, opts)
 		require.NoError(t, err)
@@ -1816,6 +1844,15 @@ func TestValidateJWTSecret_UTF8Bytes(t *testing.T) {
 	}
 }
 
+func TestValidateBalanceMergeEmptyList(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	cfg.Billing.BalanceMergeSettlementEnabled = true
+	require.Empty(t, cfg.Billing.BalanceMergeSettlementUserIDs)
+	require.NoError(t, cfg.Validate())
+}
+
 func TestValidateConfigErrors(t *testing.T) {
 	buildValid := func(t *testing.T) *Config {
 		t.Helper()
@@ -1956,6 +1993,11 @@ func TestValidateConfigErrors(t *testing.T) {
 			name:    "billing circuit breaker half open",
 			mutate:  func(c *Config) { c.Billing.CircuitBreaker.HalfOpenRequests = 0 },
 			wantErr: "billing.circuit_breaker.half_open_requests",
+		},
+		{
+			name:    "invalid balance merge user",
+			mutate:  func(c *Config) { c.Billing.BalanceMergeSettlementUserIDs = []int64{0} },
+			wantErr: "billing.balance_merge_settlement_user_ids",
 		},
 		{
 			name:    "billing minimum balance reserve",

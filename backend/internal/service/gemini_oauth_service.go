@@ -361,6 +361,11 @@ func inferGoogleOneTier(storageBytes int64) string {
 // 2. Personal accounts will get 403/404 from cloudaicompanion.googleapis.com
 // 3. Google consumer (Google One) and enterprise (GCP) systems are physically isolated
 func (s *GeminiOAuthService) FetchGoogleOneTier(ctx context.Context, accessToken, proxyURL string) (string, *geminicli.DriveStorageInfo, error) {
+	reserved, routeErr := initialOAuthProxyURL(ctx, s.proxyRepo, proxyURL)
+	if routeErr != nil {
+		return "", nil, routeErr
+	}
+	proxyURL = reserved
 	logger.LegacyPrintf("service.gemini_oauth", "[GeminiOAuth] Starting FetchGoogleOneTier (Google One personal account)")
 
 	// Use Drive API to infer tier from storage quota (requires drive.readonly scope)
@@ -410,7 +415,10 @@ func (s *GeminiOAuthService) RefreshAccountGoogleOneTier(
 	}
 
 	// 获取 proxy URL
-	proxyURL := account.ProxyURL()
+	proxyURL, err := resolveAccountProxyURL(ctx, s.proxyRepo, account)
+	if err != nil {
+		return "", nil, nil, err
+	}
 
 	// 调用 Drive API
 	tierID, storageInfo, err := s.FetchGoogleOneTier(ctx, accessToken, proxyURL)
@@ -460,7 +468,6 @@ func (s *GeminiOAuthService) ExchangeCode(ctx context.Context, input *GeminiExch
 			proxyURL = proxy.URL()
 		}
 	}
-	logger.LegacyPrintf("service.gemini_oauth", "[GeminiOAuth] ProxyURL: %s", proxyURL)
 
 	redirectURI := session.RedirectURI
 
@@ -493,6 +500,13 @@ func (s *GeminiOAuthService) ExchangeCode(ctx context.Context, input *GeminiExch
 		redirectURI = geminicli.GeminiCLIRedirectURI
 	}
 
+	{
+		reserved, routeErr := initialOAuthProxyURL(ctx, s.proxyRepo, proxyURL)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		proxyURL = reserved
+	}
 	tokenResp, err := s.oauthClient.ExchangeCode(ctx, oauthType, input.Code, session.CodeVerifier, redirectURI, proxyURL)
 	if err != nil {
 		logger.LegacyPrintf("service.gemini_oauth", "[GeminiOAuth] ERROR: Failed to exchange code: %v", err)
@@ -681,6 +695,13 @@ func (s *GeminiOAuthService) RefreshToken(ctx context.Context, oauthType, refres
 			time.Sleep(backoff)
 		}
 
+		{
+			reserved, routeErr := initialOAuthProxyURL(ctx, s.proxyRepo, proxyURL)
+			if routeErr != nil {
+				return nil, routeErr
+			}
+			proxyURL = reserved
+		}
 		tokenResp, err := s.oauthClient.RefreshToken(ctx, oauthType, refreshToken, proxyURL)
 		if err == nil {
 			// 计算过期时间：减去 5 分钟安全时间窗口（考虑网络延迟和时钟偏差）
@@ -914,6 +935,11 @@ func (s *GeminiOAuthService) Stop() {
 }
 
 func (s *GeminiOAuthService) fetchProjectID(ctx context.Context, accessToken, proxyURL string) (string, string, error) {
+	reserved, routeErr := initialOAuthProxyURL(ctx, s.proxyRepo, proxyURL)
+	if routeErr != nil {
+		return "", "", routeErr
+	}
+	proxyURL = reserved
 	if s.codeAssist == nil {
 		return "", "", errors.New("code assist client not configured")
 	}

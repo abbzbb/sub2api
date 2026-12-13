@@ -96,6 +96,10 @@ type SystemSettings struct {
 	LinuxDoConnectClientSecretConfigured bool   `json:"linuxdo_connect_client_secret_configured"`
 	LinuxDoConnectRedirectURL            string `json:"linuxdo_connect_redirect_url"`
 
+	QQConnectEnabled                       bool   `json:"qq_connect_enabled"`
+	QQConnectAppID                         string `json:"qq_connect_app_id"`
+	QQConnectAppKeyConfigured              bool   `json:"qq_connect_app_key_configured"`
+	QQConnectRedirectURL                   string `json:"qq_connect_redirect_url"`
 	DingTalkConnectEnabled                 bool   `json:"dingtalk_connect_enabled"`
 	DingTalkConnectClientID                string `json:"dingtalk_connect_client_id"`
 	DingTalkConnectClientSecretConfigured  bool   `json:"dingtalk_connect_client_secret_configured"`
@@ -206,6 +210,9 @@ type SystemSettings struct {
 	OpsRealtimeMonitoringEnabled bool   `json:"ops_realtime_monitoring_enabled"`
 	OpsQueryModeDefault          string `json:"ops_query_mode_default"`
 	OpsMetricsIntervalSeconds    int    `json:"ops_metrics_interval_seconds"`
+
+	BalanceMergeSettlementEnabled bool    `json:"balance_merge_settlement_enabled"`
+	BalanceMergeSettlementUserIDs []int64 `json:"balance_merge_settlement_user_ids"`
 
 	MinClaudeCodeVersion string `json:"min_claude_code_version"`
 	MaxClaudeCodeVersion string `json:"max_claude_code_version"`
@@ -357,8 +364,9 @@ type SystemSettings struct {
 
 	// Subscription feature switch: gates the whole user-facing subscription surface
 	// (sidebar entries, purchase-page subscription tab, header badge, /subscriptions route).
-	SubscriptionEnabled     bool `json:"subscription_enabled"`
-	APIKeyMultiGroupEnabled bool `json:"api_key_multi_group_enabled"`
+	SubscriptionEnabled              bool `json:"subscription_enabled"`
+	APIKeyMultiGroupEnabled          bool `json:"api_key_multi_group_enabled"`
+	APIKeyGroupQualityRoutingEnabled bool `json:"api_key_group_quality_routing_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
 	ModelPlazaEnabled       bool                               `json:"model_plaza_enabled"`
@@ -382,7 +390,8 @@ type SystemSettings struct {
 	CyberPolicyUserAllowlist          string `json:"cyber_policy_user_allowlist"`
 
 	// Affiliate (邀请返利) feature switch
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	AffiliateEnabled     bool `json:"affiliate_enabled"`
+	AgentResellerEnabled bool `json:"agent_reseller_enabled"`
 
 	// OpenAI fast/flex policy
 	OpenAIFastPolicySettings *OpenAIFastPolicySettings `json:"openai_fast_policy_settings,omitempty"`
@@ -394,6 +403,7 @@ type SystemSettings struct {
 	AccountSchedulingThresholds map[string]int `json:"account_scheduling_thresholds,omitempty"`
 
 	// 允许终端用户在用量页查看自己的失败请求
+	ErrorRequestsBalanceMode              string `json:"error_requests_balance_mode"`
 	AllowUserViewErrorRequests            bool   `json:"allow_user_view_error_requests"`
 	UsageShowLongContextBadge             bool   `json:"usage_show_long_context_badge"`
 	UsageShowCacheRate                    bool   `json:"usage_show_cache_rate"`
@@ -427,6 +437,9 @@ type DefaultSubscriptionSetting struct {
 }
 
 type PublicSettings struct {
+	TeamsEnabled                        bool                     `json:"teams_enabled"`
+	SubsitesEnabled                     bool                     `json:"subsites_enabled"`
+	SubsiteID                           *int64                   `json:"subsite_id,omitempty"`
 	RegistrationEnabled                 bool                     `json:"registration_enabled"`
 	EmailVerifyEnabled                  bool                     `json:"email_verify_enabled"`
 	ForceEmailOnThirdPartySignup        bool                     `json:"force_email_on_third_party_signup"`
@@ -466,6 +479,7 @@ type PublicSettings struct {
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
 	CustomMenuItems                     []CustomMenuItem         `json:"custom_menu_items"`
 	CustomEndpoints                     []CustomEndpoint         `json:"custom_endpoints"`
+	QQOAuthEnabled                      bool                     `json:"qq_oauth_enabled"`
 	DingTalkOAuthEnabled                bool                     `json:"dingtalk_oauth_enabled"`
 	LinuxDoOAuthEnabled                 bool                     `json:"linuxdo_oauth_enabled"`
 	WeChatOAuthEnabled                  bool                     `json:"wechat_oauth_enabled"`
@@ -516,7 +530,8 @@ type PublicSettings struct {
 	SupportTicketEnabled bool `json:"support_ticket_enabled"`
 	LotteryEnabled       bool `json:"lottery_enabled"`
 
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	AffiliateEnabled     bool `json:"affiliate_enabled"`
+	AgentResellerEnabled bool `json:"agent_reseller_enabled"`
 
 	RiskControlEnabled bool `json:"risk_control_enabled"`
 
@@ -528,6 +543,12 @@ type PublicSettings struct {
 
 	// 是否向终端用户展示上游响应里声明的实际模型。默认关闭。
 	UsageShowUpstreamResponseModelToUsers bool `json:"usage_show_upstream_response_model_to_users"`
+	// Site theme (read-only here; an administrator edits it via /admin/settings/theme).
+	ThemePrimary     string  `json:"theme_primary"`
+	ThemeNeutral     string  `json:"theme_neutral"`
+	ThemeRadius      float64 `json:"theme_radius"`
+	ThemeFont        string  `json:"theme_font"`
+	ThemeDefaultMode string  `json:"theme_default_mode"`
 }
 
 type LoginAgreementDocument struct {

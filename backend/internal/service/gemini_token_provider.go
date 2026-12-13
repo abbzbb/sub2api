@@ -118,6 +118,9 @@ func (p *GeminiTokenProvider) GetAccessToken(ctx context.Context, account *Accou
 
 		proxyURL, err := resolveAccountProxyURL(ctx, p.geminiOAuthService.proxyRepo, account)
 		if err != nil {
+			if account.RequireInitialProxy() {
+				return "", err
+			}
 			log.Printf("[GeminiTokenProvider] proxy resolve failed: %v, skip auto-detect project_id", err)
 			return accessToken, nil
 		}

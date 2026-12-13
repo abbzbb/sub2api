@@ -198,6 +198,13 @@ func (s *GrokOAuthService) ExchangeCode(ctx context.Context, input *GrokExchange
 		return nil, infraerrors.New(http.StatusBadRequest, "GROK_OAUTH_SESSION_ALREADY_USED", "oauth session has already been used")
 	}
 	defer s.sessionStore.Delete(input.SessionID)
+	{
+		reserved, routeErr := initialOAuthProxyURL(ctx, s.proxyRepo, proxyURL)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		proxyURL = reserved
+	}
 	tokenResp, err := s.oauthClient.ExchangeCode(ctx, code, session.CodeVerifier, session.RedirectURI, proxyURL, session.ClientID)
 	if err != nil {
 		return nil, err
@@ -222,6 +229,13 @@ func (s *GrokOAuthService) RefreshToken(ctx context.Context, refreshToken, proxy
 	}
 	if err := s.requireOAuthClient(); err != nil {
 		return nil, err
+	}
+	{
+		reserved, routeErr := initialOAuthProxyURL(ctx, s.proxyRepo, proxyURL)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		proxyURL = reserved
 	}
 	tokenResp, err := s.oauthClient.RefreshToken(ctx, refreshToken, proxyURL, clientID)
 	if err != nil {
@@ -259,6 +273,13 @@ func (s *GrokOAuthService) ValidateSSOToken(ctx context.Context, ssoToken string
 	if err != nil {
 		return nil, err
 	}
+	{
+		reserved, routeErr := initialOAuthProxyURL(ctx, s.proxyRepo, proxyURL)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		proxyURL = reserved
+	}
 	tokenResp, err := s.oauthClient.ConvertSSOToBuild(ctx, ssoToken, proxyURL)
 	if err != nil {
 		return nil, err
@@ -293,6 +314,13 @@ func (s *GrokOAuthService) AuthorizePassword(ctx context.Context, email, passwor
 	proxyURL, err := s.proxyURL(ctx, proxyID)
 	if err != nil {
 		return nil, err
+	}
+	{
+		reserved, routeErr := initialOAuthProxyURL(ctx, s.proxyRepo, proxyURL)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		proxyURL = reserved
 	}
 	loginResult, err := s.oauthClient.LoginWithPassword(ctx, email, password, proxyURL)
 	if err != nil {
@@ -508,6 +536,9 @@ func (s *GrokOAuthService) accountProxyURL(ctx context.Context, account *Account
 	url, err := resolveAccountProxyURL(ctx, s.proxyRepo, account)
 	if err == nil {
 		return url, nil
+	}
+	if account.RequireInitialProxy() {
+		return "", err
 	}
 	if errors.Is(err, ErrProxyGroupNoHealthyMember) || errors.Is(err, ErrProxyNotFound) {
 		return "", infraerrors.New(http.StatusServiceUnavailable, "GROK_OAUTH_PROXY_NOT_FOUND", "proxy group has no healthy member")

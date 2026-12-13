@@ -8,16 +8,26 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-// resolveAccountProxyURL 是出站代理解析的统一入口。
-// 已 hydrate 的 Proxy（含代理组选出的成员）优先；绑定了代理组但没有成员时 fail-closed，
-// 禁止静默直连本机出口；否则回退按 ProxyID 查库。
 type accountProxyLookup interface {
 	GetByID(ctx context.Context, id int64) (*Proxy, error)
 }
 
+// 强制静态代理优先。普通账号可使用已加载的代理组成员，组耗尽时禁止直连。
 func resolveAccountProxyURL(ctx context.Context, proxyRepo accountProxyLookup, account *Account) (string, error) {
 	if account == nil {
 		return "", nil
+	}
+	if raw, required, err := requiredOAuthMaintenanceProxy(ctx, account, proxyRepo); required || err != nil {
+		return raw, err
+	}
+	if account.RequireInitialProxy() {
+		if proxyRepo != nil {
+			return resolveInitialProxy(ctx, account, proxyRepo)
+		}
+		if err := account.ValidateInitialProxy(); err != nil {
+			return "", err
+		}
+		return account.ProxyURL(), nil
 	}
 	if account.Proxy != nil && strings.TrimSpace(account.Proxy.Host) != "" {
 		return account.ProxyURL(), nil

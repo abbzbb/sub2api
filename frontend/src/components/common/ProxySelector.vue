@@ -353,7 +353,7 @@ const selectedLabel = computed(() => {
 })
 
 const filteredProxies = computed(() => {
-  const query = searchQuery.value.toLowerCase()
+  const query = searchQuery.value.trim().toLowerCase()
   const list = !query
     ? [...props.proxies]
     : props.proxies.filter((proxy) => {
@@ -370,7 +370,7 @@ const filteredProxies = computed(() => {
 })
 
 const filteredGroups = computed(() => {
-  const query = searchQuery.value.toLowerCase()
+  const query = searchQuery.value.trim().toLowerCase()
   const list = !query
     ? [...props.groups]
     : props.groups.filter((group) => {

@@ -567,7 +567,10 @@ export default {
       passwordCopied: '密码已复制',
       creating: '创建中...',
       updating: '更新中...',
-      liveUsageHint: '每分钟刷新当前页。并发为当前占用／上限；RPM 为现有用户级限流计数／上限，每个自然分钟重置，可能包含被限流请求。上限为 0 表示不限额（∞），仍记录使用量；不包含在分组检查阶段被拒绝的请求。',
+      liveUsagePending: '待更新',
+      liveUsageCached: '已缓存',
+      liveUsageStale: '旧快照 · 待更新',
+      liveUsageHint: '展示缓存快照，后台按需采样；有效期 15 秒，超过 60 秒不再展示。悬停状态文字查看采样时间。并发为占用／上限；RPM 为用户级限流计数／上限，按自然分钟重置，可能包含被限流请求；不包含在分组检查阶段被拒绝的请求。上限 0 表示不限额（∞）。',
       liveConcurrency: '并发',
       liveUsageUnavailable: '暂不可用',
       columns: {
@@ -597,7 +600,7 @@ export default {
       today: '今日',
       total: '近30天',
       sortBy: '排序方式',
-      sortCurrentPageOnly: '仅对本页数据排序',
+      sortAllMatchingUsers: '对全部符合筛选条件的用户排序',
       noSubscription: '暂无订阅',
       publicGroupCount: '+{count} 公开',
       exclusiveLabel: '专属',
@@ -626,6 +629,7 @@ export default {
       userEnabled: '用户已启用',
       userDisabled: '用户已禁用',
       failedToLoad: '加载用户列表失败',
+      refreshingList: '正在刷新，当前显示上次加载的用户，余额和操作结果会在刷新后更新。',
       failedToCreate: '创建用户失败',
       failedToUpdate: '更新用户失败',
       failedToDelete: '删除用户失败',
@@ -1026,6 +1030,7 @@ export default {
         minimax: 'MiniMax',
         opencode_go: 'OpenCode',
         typesafe: 'TypeSafe / Jev',
+        ollama_cloud: 'Ollama Cloud',
         composite: 'Composite',
       },
       saving: '保存中...',
@@ -1251,7 +1256,9 @@ export default {
         searchEmpty: '未找到匹配账号',
         fallback: '选定账号全部不可用时回退调度器',
         fallbackHint: '关闭时返回 503 / 上游错误；开启时回退到现有调度器选账路径。',
-        selectAtLeastOne: '开启固定账号后至少选择一个账号'
+        selectAtLeastOne: '开启固定账号后至少选择一个账号',
+        keepHiddenAutoModes: '保留上游隐藏的 Codex 自动模式',
+        keepHiddenAutoModesHint: '保留 codex-auto-review 等上游已在模型选择器中隐藏的自动模式，不再移除。Codex 将使用专用审查模型完成自动审批；上游清单没有其他改动时可沿用上游 ETag。默认关闭。'
       },
       compositeRoutes: {
         action: '路由',
@@ -1268,6 +1275,7 @@ export default {
         matchType: '匹配方式',
         endpoint: '端点',
         targetPlatform: '目标平台',
+        candidatePlatforms: '候选平台',
         upstreamModel: '上游模型',
         upstreamModelHint: '留空表示透传原始请求模型：前缀匹配下每个命中模型各自原样转发（如 deepseek-v4-flash、deepseek-v4-pro 分别转发）；填写则所有命中请求都固定转发该模型。',
         notes: '备注',
@@ -1300,6 +1308,8 @@ export default {
         },
         sources: {
           route: '路由',
+          accountModel: '账号映射',
+          accountPool: '跨平台账号池',
           detector: '内置识别'
         }
       },
@@ -1350,6 +1360,10 @@ export default {
         forceUltrafast: '强制使用 Ultra Fast（ultrafast）',
         ultrafastHint: '对支持的模型强制使用 Ultra Fast（service_tier=ultrafast）。GPT-6.2 订阅档位按套餐补全：Pro 200 支持 Sol，Pro 500 支持 Sol 和 Astra；其他账号使用其目录明确提供的档位。不可用时，若同时开启强制 Fast 则使用 Fast，否则跟随客户端。6.2 Sol 和 Astra 在2027-03-01 00:00（太平洋时间）前按标准价 3 倍计费，之后恢复 6 倍。GPT-6 Astra 和 GPT-6.1 Sol 为 6 倍。渠道可单独设置 Ultra Fast 倍率。免费 Fast 不包含 Ultra Fast，免费 UltraFast 由独立开关控制。',
         free: '免费 Fast',
+        fastOAuthOnly: '仅对 OAuth 账号生效',
+        fastOAuthOnlyHint: '仅在开启强制 Fast 时生效，只对 OAuth 账号强制；API Key、Setup Token 等其他账号不受此强制影响。强制 Ultra Fast 和全局策略仍独立生效，客户端也可自行请求 Fast。',
+        ultrafastOAuthOnly: '仅对 OAuth 账号生效',
+        ultrafastOAuthOnlyHint: '仅在开启强制 Ultra Fast 时生效，只对 OAuth 账号强制；API Key、Setup Token 等其他账号不受此强制影响。强制 Fast 和全局策略仍独立生效，客户端也可自行请求 Ultra Fast。',
         freeUltrafast: '免费 UltraFast',
         freeUltrafastHint: '开启后，最终按 ultrafast 档位结算的请求向用户按 Standard 价格计费（含缓存读写）。独立于免费 Fast；不强制上游使用 UltraFast，账号成本统计仍保留实际档位。',
         freeHint: '该分组的 Fast 请求仍使用 priority 档位，但客户实际费用按同一请求的 Standard 价格计算。'

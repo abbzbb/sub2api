@@ -34,7 +34,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/poolguard"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 	"github.com/lib/pq"
 
 	entsql "entgo.io/ent/dialect/sql"
@@ -113,12 +115,15 @@ func stripCodexFingerprintSeedFromExtraUpdate(extra map[string]any) map[string]a
 	_, seedExists := extra["codex_fingerprint_seed"]
 	_, admissionExists := extra[service.OpenAITwoFAAdmissionExtraKey]
 	_, degradationExists := extra[service.OAuthDegradationActionExtraKey]
-	if !seedExists && !admissionExists && !degradationExists {
+	_, costGuardExists := extra[service.UpstreamCostGuardExtraKey]
+	_, costGuardStateExists := extra[service.UpstreamCostGuardStateExtraKey]
+	_, poolGuardStateExists := extra[poolguard.StateKey]
+	if !seedExists && !admissionExists && !degradationExists && !costGuardExists && !costGuardStateExists && !poolGuardStateExists {
 		return extra
 	}
 	stripped := make(map[string]any, len(extra)-1)
 	for key, value := range extra {
-		if key == "codex_fingerprint_seed" || key == service.OpenAITwoFAAdmissionExtraKey || key == service.OAuthDegradationActionExtraKey {
+		if key == "codex_fingerprint_seed" || key == service.OpenAITwoFAAdmissionExtraKey || key == service.OAuthDegradationActionExtraKey || key == service.UpstreamCostGuardExtraKey || key == service.UpstreamCostGuardStateExtraKey || key == poolguard.StateKey {
 			continue
 		}
 		stripped[key] = value
@@ -159,7 +164,7 @@ func (r *accountRepository) Create(ctx context.Context, account *service.Account
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.Create(ctx, account)
 	}
-	if account != nil && account.InitialAPIKeyDisposition != nil {
+	if account != nil && (account.InitialAPIKeyDisposition != nil || len(account.InitialProxyIDs) > 0) {
 		groups := make([]service.AccountGroup, 0, len(account.GroupIDs))
 		for _, id := range account.GroupIDs {
 			groups = append(groups, service.AccountGroup{GroupID: id, Priority: 50})
@@ -204,8 +209,15 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 		account.Schedulable = false
 	}
 
+	if len(account.InitialProxyIDs) > 0 {
+		if err := allocateInitialStaticProxy(ctx, client, account); err != nil {
+			return err
+		}
+	}
 	account.Extra = copyJSONMap(account.Extra)
 	delete(account.Extra, service.OAuthDegradationActionExtraKey)
+	delete(account.Extra, service.UpstreamCostGuardExtraKey)
+	delete(account.Extra, service.UpstreamCostGuardStateExtraKey)
 	if account.Platform == service.PlatformDeepseek {
 		delete(account.Extra, "deepseek_tools_supported")
 	}
@@ -494,6 +506,7 @@ func (r *accountRepository) GetByIDs(ctx context.Context, ids []int64) ([]*servi
 		} else {
 			r.applyProxyGroupSelection(ctx, out)
 		}
+		out.GuardInitialProxy()
 
 		if groups, ok := groupsByAccount[entAcc.ID]; ok {
 			out.Groups = groups
@@ -723,12 +736,14 @@ func (r *accountRepository) updateLockedAccount(
 	}
 
 	schedulable := account.Schedulable
-	// OAuth authentication failures are blocked by status, not by the persistent
-	// scheduling switch. An ordinary edit of an errored account must preserve the
-	// current switch rather than overwrite it with the caller's stale snapshot.
-	preserveOAuthErrorScheduling := account.Status == service.StatusError &&
-		account.Platform == service.PlatformOpenAI && account.Type == service.AccountTypeOAuth
-	if account.Status == service.StatusError && !preserveOAuthErrorScheduling {
+	// Recoverable authentication/balance failures are blocked by status, not by
+	// the persistent scheduling switch. Ordinary edits preserve the current
+	// switch instead of overwriting it with the caller's stale snapshot.
+	preserveErrorScheduling := account.Status == service.StatusError &&
+		((account.Platform == service.PlatformOpenAI && account.Type == service.AccountTypeOAuth) ||
+			(account.Type == service.AccountTypeAPIKey && account.ErrorMessage == service.UpstreamBalanceExhaustedError) ||
+			strings.HasPrefix(account.ErrorMessage, "Pool error-rate threshold reached:"))
+	if account.Status == service.StatusError && !preserveErrorScheduling {
 		schedulable = false
 	}
 
@@ -740,13 +755,13 @@ func (r *accountRepository) updateLockedAccount(
 		SetConcurrency(account.Concurrency).
 		SetPriority(account.Priority).
 		SetAutoPauseOnExpired(account.AutoPauseOnExpired)
-	// A settings form may have read active before a concurrent 401 committed.
-	// OpenAI OAuth SetError now preserves the scheduling switch, so retaining
-	// the current status/error is the persistent authentication fence.
-	if !service.PreserveAccountStatus(ctx) || account.Platform != service.PlatformOpenAI || account.Type != service.AccountTypeOAuth {
+	// A settings form may predate a concurrent authentication/balance failure.
+	// Preserve the status fence when the caller did not explicitly change status.
+	if !service.PreserveAccountStatus(ctx) || (account.Type != service.AccountTypeAPIKey &&
+		(account.Platform != service.PlatformOpenAI || account.Type != service.AccountTypeOAuth)) {
 		builder.SetStatus(account.Status).SetErrorMessage(account.ErrorMessage)
 	}
-	if !preserveOAuthErrorScheduling && (!accounttimer.PreserveSchedulable(ctx) || account.Status == service.StatusError) {
+	if !preserveErrorScheduling && (!accounttimer.PreserveSchedulable(ctx) || account.Status == service.StatusError) {
 		builder.SetSchedulable(schedulable)
 	}
 	if account.IsGateway() {
@@ -992,14 +1007,57 @@ func lockAndMergeAccountProbeExtra(
 		}
 	}
 	extra := service.MergeOpenAICodexTicketExtra(copyJSONMap(normalizeJSONMap(account.Extra)), currentExtra)
+	if required, _ := currentExtra[service.OAuthInitialProxyRequiredExtraKey].(bool); required {
+		extra[service.OAuthInitialProxyRequiredExtraKey] = true
+	}
 	if identityUnchanged {
 		extra = preserveCommittedCodexUsage(extra, currentExtra)
 	}
 	extra = service.MergeExcelBPS403Marker(extra, currentExtra)
+	// A stale account edit must not reset the guard recovery generation.
+	delete(extra, poolguard.StateKey)
+	if state, ok := currentExtra[poolguard.StateKey]; ok {
+		if extra == nil {
+			extra = make(map[string]any)
+		}
+		extra[poolguard.StateKey] = state
+	}
+
+	if currentExtra[poolguard.StateKey] != nil {
+		// Generic edits cannot accidentally clear a concurrent guard failure.
+		// Recovery has an existing, explicit ClearError endpoint.
+		statusRows, err := client.QueryContext(ctx, "SELECT status,error_message FROM accounts WHERE id=$1", account.ID)
+		if err != nil {
+			return nil, err
+		}
+		var status string
+		var message sql.NullString
+		if statusRows.Next() {
+			err = statusRows.Scan(&status, &message)
+		}
+		if err == nil {
+			err = statusRows.Err()
+		}
+		_ = statusRows.Close()
+		if err != nil {
+			return nil, err
+		}
+		if status == service.StatusError && strings.HasPrefix(message.String, "Pool error-rate threshold reached:") {
+			account.Status, account.ErrorMessage = status, message.String
+		}
+	}
+	// Replacing an upstream identity or editing its policy starts a new epoch.
+	// Changing A -> B -> A cannot revive A's previous failure window.
+	if !identityUnchanged && (account.Credentials[poolguard.CredentialKey] != nil || currentExtra[poolguard.StateKey] != nil) {
+		if extra == nil {
+			extra = make(map[string]any)
+		}
+		extra[poolguard.StateKey] = map[string]any{"generation": uuid.NewString(), "reset_at": time.Now().UTC()}
+	}
 	// Isolation is server-owned. A normal save must use the latest value read
 	// under this row lock, including absence after a legitimate restoration.
 	// Never revive, erase or replace it from a client/service snapshot.
-	for _, key := range []string{service.OAuthDegradationActionExtraKey, service.QualityModelIsolationKey} {
+	for _, key := range []string{service.OAuthDegradationActionExtraKey, service.QualityModelIsolationKey, service.UpstreamCostGuardExtraKey, service.UpstreamCostGuardStateExtraKey} {
 		delete(extra, key)
 		if state, exists := currentExtra[key]; exists {
 			if extra == nil {
@@ -1168,7 +1226,7 @@ func lockAndMergeAccountProbeExtra(
 	// Resolve omission against the locked row, including a concurrent deletion.
 	// Do this after platform portability so omitted account-wide costs stay fresh;
 	// probe penalties still follow the platform transition's discard contract.
-	for _, key := range []string{service.AccountCostMultiplierExtraKey, service.AccountCostAutoSyncExtraKey, service.TokenProcurementBasisKey, service.ImagePurchasePricesKey, service.AccountProbePenaltyExtraKey} {
+	for _, key := range []string{service.AccountCostMultiplierExtraKey, service.AccountCostAutoSyncExtraKey, service.ModelWhitelistAutoSyncExtraKey, service.TokenProcurementBasisKey, service.ImagePurchasePricesKey, service.AccountProbePenaltyExtraKey} {
 		if service.AccountPlatformChanging(ctx) && key == service.AccountProbePenaltyExtraKey {
 			continue
 		}
@@ -1824,8 +1882,20 @@ func (r *accountRepository) ListOAuthRefreshCandidatePage(ctx context.Context, o
 			AND platform = ANY($1)
 			AND id > $2`
 	if options.ActiveOnly {
-		query += `
+		if options.IncludeRecoverableAuthFailures {
+			query += `
+			AND (status = 'active' OR (status = 'error' AND platform = 'openai' AND type = 'oauth'
+				AND parent_account_id IS NULL
+				AND error_message = 'Authentication failed (401): awaiting credential refresh and validation'
+				AND extra #>> '{recoverable_auth_failure,category}' = 'recoverable_auth_failure'
+				AND extra #>> '{recoverable_auth_failure,code}' IN ('invalid_token', 'access_token_invalid')
+				AND extra #>> '{recoverable_auth_failure,stage}' = 'upstream_auth'
+				AND extra #>> '{recoverable_auth_failure,action}' = 'refresh_token'
+				AND extra #>> '{recoverable_auth_failure,event_id}' <> ''))`
+		} else {
+			query += `
 			AND status = 'active'`
+		}
 	}
 	if options.IncludeSetupToken {
 		query += `
@@ -2006,6 +2076,7 @@ func (r *accountRepository) SetError(ctx context.Context, id int64, errorMsg str
 		UPDATE accounts
 		SET status = $2,
 			error_message = $3,
+			extra = extra - 'recoverable_auth_failure',
 			schedulable = CASE WHEN platform = $4 AND type = $5 THEN schedulable ELSE FALSE END,
 			updated_at = NOW()
 		WHERE id = $1 AND deleted_at IS NULL
@@ -2409,13 +2480,16 @@ func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.ClearError(ctx, id)
 	}
-	_, err := r.client.Account.Update().
-		Where(dbaccount.IDEQ(id)).
+	affected, err := r.client.Account.Update().
+		Where(dbaccount.IDEQ(id), dbaccount.StatusIn(service.StatusError, service.StatusActive)).
 		SetStatus(service.StatusActive).
 		SetErrorMessage("").
 		Save(ctx)
 	if err != nil {
 		return err
+	}
+	if affected == 0 {
+		return nil
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue clear error failed: account=%d err=%v", id, err)
@@ -2979,13 +3053,22 @@ func (r *accountRepository) ListModelAvailabilityCandidates(
 
 func (r *accountRepository) SetRateLimited(ctx context.Context, id int64, resetAt time.Time) error {
 	now := time.Now()
-	_, err := r.client.Account.Update().
-		Where(dbaccount.IDEQ(id)).
+	affected, err := r.client.Account.Update().
+		Where(
+			dbaccount.IDEQ(id),
+			dbaccount.Or(
+				dbaccount.RateLimitResetAtIsNil(),
+				dbaccount.RateLimitResetAtLT(resetAt),
+			),
+		).
 		SetRateLimitedAt(now).
 		SetRateLimitResetAt(resetAt).
 		Save(ctx)
 	if err != nil {
 		return err
+	}
+	if affected == 0 {
+		return nil
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue rate limit failed: account=%d err=%v", id, err)
@@ -3295,12 +3378,21 @@ func (r *accountRepository) ClearModelRateLimitIfUnchanged(ctx context.Context, 
 }
 
 func (r *accountRepository) SetOverloaded(ctx context.Context, id int64, until time.Time) error {
-	_, err := r.client.Account.Update().
-		Where(dbaccount.IDEQ(id)).
+	affected, err := r.client.Account.Update().
+		Where(
+			dbaccount.IDEQ(id),
+			dbaccount.Or(
+				dbaccount.OverloadUntilIsNil(),
+				dbaccount.OverloadUntilLT(until),
+			),
+		).
 		SetOverloadUntil(until).
 		Save(ctx)
 	if err != nil {
 		return err
+	}
+	if affected == 0 {
+		return nil
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue overload failed: account=%d err=%v", id, err)
@@ -3401,6 +3493,29 @@ func (r *accountRepository) ClearTempUnschedulable(ctx context.Context, id int64
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
 	return nil
+}
+
+// Clear only the cooldown observed by the successful refresh. The predicate is
+// rechecked after a concurrent writer's row lock, including equal-deadline reasons.
+func (r *accountRepository) ClearTempUnschedulableIfMatch(ctx context.Context, id int64, until time.Time, reason string) (bool, error) {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.ClearTempUnschedulableIfMatch(ctx, id, until, reason)
+	}
+	result, err := r.sql.ExecContext(ctx, `WITH cleared AS (
+  UPDATE accounts SET temp_unschedulable_until=NULL,temp_unschedulable_reason=NULL,updated_at=NOW()
+  WHERE id=$1 AND deleted_at IS NULL AND temp_unschedulable_until=$2 AND COALESCE(temp_unschedulable_reason,'')=$3
+  RETURNING id
+ ) INSERT INTO scheduler_outbox(event_type,account_id,group_id,payload)
+ SELECT $4,id,NULL,NULL FROM cleared`, id, until, reason, service.SchedulerOutboxEventAccountChanged)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil || affected == 0 {
+		return false, err
+	}
+	r.syncSchedulerAccountSnapshot(ctx, id)
+	return true, nil
 }
 
 func (r *accountRepository) ClearRateLimit(ctx context.Context, id int64) error {
@@ -3859,6 +3974,9 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 	if account.ProxyID != nil {
 		proxyID = *account.ProxyID
 	}
+	if err := recoverUpstreamBalanceInTx(ctx, client, account, snapshot); err != nil {
+		return err
+	}
 	result, err := client.ExecContext(ctx, `
 		UPDATE accounts
 		SET
@@ -4088,7 +4206,15 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			return 0, err
 		}
 		credentialPlaceholder = "$" + itoa(idx)
-		setClauses = append(setClauses, "credentials = COALESCE(credentials, '{}'::jsonb) || "+credentialPlaceholder+"::jsonb")
+		credExpr := "COALESCE(credentials, '{}'::jsonb) || " + credentialPlaceholder + "::jsonb"
+		if rawBase, hasBase := updates.Credentials["base_url"].(string); hasBase && strings.TrimSpace(rawBase) != "" {
+			if _, hasAPIBaseURLs := updates.Credentials["api_base_urls"]; !hasAPIBaseURLs {
+				baseExpr := "btrim(" + credentialPlaceholder + "::jsonb ->> 'base_url')"
+				anthropicBaseExpr := "COALESCE(NULLIF(regexp_replace(" + baseExpr + ", '/v1/?$', ''), ''), " + baseExpr + ")"
+				credExpr = "CASE WHEN platform = 'ollama_cloud' AND jsonb_typeof(credentials -> 'api_base_urls') = 'object' THEN (" + credExpr + ") || jsonb_build_object('api_base_urls', jsonb_build_object('chat_completions', " + baseExpr + ", 'responses', " + baseExpr + ", 'anthropic', " + anthropicBaseExpr + ")) ELSE " + credExpr + " END"
+			}
+		}
+		setClauses = append(setClauses, "credentials = "+credExpr)
 		args = append(args, payload)
 		idx++
 	}
@@ -4099,8 +4225,8 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	}
 	if _, ok := updates.Credentials["base_url"]; ok {
 		ollamaGroupIdentityChanges = append(ollamaGroupIdentityChanges,
-			"NOT ("+ollamaCloudBaseURLMatchesSQL("credentials ->> 'base_url'")+
-				" AND "+ollamaCloudBaseURLMatchesSQL(credentialPlaceholder+"::jsonb ->> 'base_url'")+")")
+			"COALESCE(NOT ("+ollamaCloudBaseURLMatchesSQL("credentials ->> 'base_url'")+
+				" AND "+ollamaCloudBaseURLMatchesSQL(credentialPlaceholder+"::jsonb ->> 'base_url'")+"), true)")
 	}
 
 	// OpenCode Go 身份清理与 Ollama 同范式但更精确：仅当旧行按新谓词属于 OpenCode
@@ -4142,8 +4268,14 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			break
 		}
 	}
-	if updates.Concurrency != nil || len(updates.Extra) > 0 || len(updates.ExcelBPSAuthorizationPending) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed || deepseekBaseEdited {
+	_, changesBaseURL := updates.Credentials["base_url"]
+	_, explicitTier := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	resetTier := changesBaseURL && !explicitTier
+	if resetTier || updates.Concurrency != nil || len(updates.Extra) > 0 || len(updates.ExcelBPSAuthorizationPending) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed || deepseekBaseEdited {
 		extraExpression := "COALESCE(extra, '{}'::jsonb)"
+		if resetTier {
+			extraExpression = "(CASE WHEN platform = 'openai' AND (credentials ->> 'base_url') IS DISTINCT FROM (" + credentialPlaceholder + "::jsonb ->> 'base_url') THEN " + extraExpression + " - '" + service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey + "' ELSE " + extraExpression + " END)"
+		}
 		if len(updates.Extra) > 0 {
 			payload, err := json.Marshal(updates.Extra)
 			if err != nil {
@@ -4501,6 +4633,7 @@ func (r *accountRepository) accountsToService(ctx context.Context, accounts []*d
 		} else {
 			r.applyProxyGroupSelection(ctx, out)
 		}
+		out.GuardInitialProxy()
 		out.ProxyFallbackOriginID = acc.ProxyFallbackOriginID
 		if acc.ProxyFallbackOriginID != nil {
 			if op, ok := proxyMap[*acc.ProxyFallbackOriginID]; ok && op != nil {
@@ -4924,7 +5057,8 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 				extra #>> '{upstream_billing_probe,next_probe_at}' AS next_probe_at
 			FROM accounts
 			WHERE deleted_at IS NULL
-				AND status = 'active'
+				AND (status = 'active' OR (status = 'error' AND type = 'apikey' AND schedulable = TRUE
+					AND error_message = $3))
 				AND (type = 'apikey' OR (type = 'gateway' AND platform = 'gateway'))
 				AND extra @> '{"upstream_billing_probe_enabled": true}'::jsonb
 		), parsed AS MATERIALIZED (
@@ -4975,7 +5109,7 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 			CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz END ASC NULLS FIRST,
 			id ASC
 		LIMIT $2
-	`, now.UTC(), limit)
+	`, now.UTC(), limit, service.UpstreamBalanceExhaustedError)
 	if err != nil {
 		return nil, err
 	}

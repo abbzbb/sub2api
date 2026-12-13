@@ -99,6 +99,12 @@ type UpdateSettingsRequest struct {
 	LinuxDoConnectClientSecret string `json:"linuxdo_connect_client_secret"`
 	LinuxDoConnectRedirectURL  string `json:"linuxdo_connect_redirect_url"`
 
+	// QQ Connect OAuth
+	QQConnectEnabled     *bool   `json:"qq_connect_enabled"`
+	QQConnectAppID       *string `json:"qq_connect_app_id"`
+	QQConnectAppKey      *string `json:"qq_connect_app_key"`
+	QQConnectRedirectURL *string `json:"qq_connect_redirect_url"`
+
 	// DingTalk Connect OAuth 登录
 	DingTalkConnectEnabled                 bool   `json:"dingtalk_connect_enabled"`
 	DingTalkConnectClientID                string `json:"dingtalk_connect_client_id"`
@@ -251,6 +257,9 @@ type UpdateSettingsRequest struct {
 	OpsQueryModeDefault          *string `json:"ops_query_mode_default"`
 	OpsMetricsIntervalSeconds    *int    `json:"ops_metrics_interval_seconds"`
 
+	BalanceMergeSettlementEnabled *bool    `json:"balance_merge_settlement_enabled"`
+	BalanceMergeSettlementUserIDs *[]int64 `json:"balance_merge_settlement_user_ids"`
+
 	MinClaudeCodeVersion string `json:"min_claude_code_version"`
 	MaxClaudeCodeVersion string `json:"max_claude_code_version"`
 
@@ -382,8 +391,9 @@ type UpdateSettingsRequest struct {
 	PelicanShowcase        *service.PelicanShowcaseConfig `json:"pelican_showcase_config"`
 
 	// Subscription feature switch (user-facing subscription surface; see SettingKeySubscriptionEnabled)
-	SubscriptionEnabled     *bool `json:"subscription_enabled"`
-	APIKeyMultiGroupEnabled *bool `json:"api_key_multi_group_enabled"`
+	SubscriptionEnabled              *bool `json:"subscription_enabled"`
+	APIKeyMultiGroupEnabled          *bool `json:"api_key_multi_group_enabled"`
+	APIKeyGroupQualityRoutingEnabled *bool `json:"api_key_group_quality_routing_enabled"`
 
 	// Model Plaza feature switches + description
 	ModelPlazaEnabled      *bool                               `json:"model_plaza_enabled"`
@@ -400,7 +410,8 @@ type UpdateSettingsRequest struct {
 	SupportTicket        *service.SupportTicketConfig `json:"support_ticket_config"`
 
 	// Affiliate (邀请返利) feature switch
-	AffiliateEnabled *bool `json:"affiliate_enabled"`
+	AffiliateEnabled     *bool `json:"affiliate_enabled"`
+	AgentResellerEnabled *bool `json:"agent_reseller_enabled"`
 
 	// 风控中心功能开关
 	RiskControlEnabled *bool `json:"risk_control_enabled"`
@@ -429,6 +440,7 @@ type UpdateSettingsRequest struct {
 	AuthSourceGooglePlatformQuotas   map[string]*service.DefaultPlatformQuotaSetting `json:"auth_source_default_google_platform_quotas"`
 	AuthSourceDingTalkPlatformQuotas map[string]*service.DefaultPlatformQuotaSetting `json:"auth_source_default_dingtalk_platform_quotas"`
 
+	ErrorRequestsBalanceMode              *string `json:"error_requests_balance_mode"`
 	AllowUserViewErrorRequests            *bool   `json:"allow_user_view_error_requests"`
 	UsageShowLongContextBadge             *bool   `json:"usage_show_long_context_badge"`
 	UsageShowCacheRate                    *bool   `json:"usage_show_cache_rate"`
@@ -547,6 +559,7 @@ func omittedSettingKeys(sentFields map[string]json.RawMessage) service.OmittedSe
 }
 
 func settingsAuditRequest(req UpdateSettingsRequest) UpdateSettingsRequest {
+	req.QQConnectAppKey = nil
 	req.ResendAPIKeyChanged = strings.TrimSpace(req.ResendAPIKey) != ""
 	req.ResendAPIKey = ""
 	req.TencentCaptchaAppSecretKey = strings.TrimSpace(req.TencentCaptchaAppSecretKey)
@@ -565,6 +578,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	var req UpdateSettingsRequest
 	if err := c.ShouldBindBodyWith(&req, binding.JSON); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if req.ErrorRequestsBalanceMode != nil && *req.ErrorRequestsBalanceMode != "hide" && *req.ErrorRequestsBalanceMode != "collapse" {
+		response.BadRequest(c, "error_requests_balance_mode must be hide or collapse")
 		return
 	}
 	if req.OpenAICodexTicketHarvestScope != nil && req.OpenAICodexTicketHarvestScope.Mode == "" {
@@ -640,6 +657,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
+	if _, sent := sentFields[service.SettingKeyBalanceMergeSettlementUserIDs]; sent && req.BalanceMergeSettlementUserIDs == nil {
+		response.BadRequest(c, "balance_merge_settlement_user_ids must be a JSON array")
+		return
+	}
+	// An unrelated save must not turn file defaults into database overrides.
+	if req.BalanceMergeSettlementEnabled == nil && req.BalanceMergeSettlementUserIDs == nil {
+		omitted[service.SettingKeyBalanceMergeSettlementEnabled] = struct{}{}
+		omitted[service.SettingKeyBalanceMergeSettlementUserIDs] = struct{}{}
+	}
 
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
@@ -1040,6 +1066,42 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return
 			}
 			req.LinuxDoConnectClientSecret = previousSettings.LinuxDoConnectClientSecret
+		}
+	}
+
+	qq := config.QQConnectConfig{
+		Enabled:             previousSettings.QQConnectEnabled,
+		AppID:               previousSettings.QQConnectAppID,
+		AppKey:              previousSettings.QQConnectAppKey,
+		RedirectURL:         previousSettings.QQConnectRedirectURL,
+		FrontendRedirectURL: previousSettings.QQConnectFrontendRedirectURL,
+	}
+	if req.QQConnectEnabled != nil {
+		qq.Enabled = *req.QQConnectEnabled
+	} else {
+		omitted[service.SettingKeyQQConnectEnabled] = struct{}{}
+	}
+	if req.QQConnectAppID != nil {
+		qq.AppID = strings.TrimSpace(*req.QQConnectAppID)
+	} else {
+		omitted[service.SettingKeyQQConnectAppID] = struct{}{}
+	}
+	if req.QQConnectRedirectURL != nil {
+		qq.RedirectURL = strings.TrimSpace(*req.QQConnectRedirectURL)
+	} else {
+		omitted[service.SettingKeyQQConnectRedirectURL] = struct{}{}
+	}
+	qqAppKeyUpdate := ""
+	if req.QQConnectAppKey != nil {
+		qqAppKeyUpdate = strings.TrimSpace(*req.QQConnectAppKey)
+		if qqAppKeyUpdate != "" {
+			qq.AppKey = qqAppKeyUpdate
+		}
+	}
+	if req.QQConnectEnabled != nil || req.QQConnectAppID != nil || req.QQConnectAppKey != nil || req.QQConnectRedirectURL != nil {
+		if err := qq.Validate(); err != nil {
+			response.BadRequest(c, err.Error())
+			return
 		}
 	}
 
@@ -1773,6 +1835,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		LinuxDoConnectClientID:                 req.LinuxDoConnectClientID,
 		LinuxDoConnectClientSecret:             req.LinuxDoConnectClientSecret,
 		LinuxDoConnectRedirectURL:              req.LinuxDoConnectRedirectURL,
+		QQConnectEnabled:                       qq.Enabled,
+		QQConnectAppID:                         qq.AppID,
+		QQConnectRedirectURL:                   qq.RedirectURL,
+		QQConnectAppKey:                        qqAppKeyUpdate,
 		DingTalkConnectEnabled:                 req.DingTalkConnectEnabled,
 		DingTalkConnectClientID:                req.DingTalkConnectClientID,
 		DingTalkConnectClientSecret:            req.DingTalkConnectClientSecret,
@@ -1868,10 +1934,22 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		FallbackModelAntigravity:               req.FallbackModelAntigravity,
 		EnableIdentityPatch:                    req.EnableIdentityPatch,
 		IdentityPatchPrompt:                    req.IdentityPatchPrompt,
-		MinClaudeCodeVersion:                   req.MinClaudeCodeVersion,
-		MaxClaudeCodeVersion:                   req.MaxClaudeCodeVersion,
-		AllowUngroupedKeyScheduling:            req.AllowUngroupedKeyScheduling,
-		BackendModeEnabled:                     req.BackendModeEnabled,
+		BalanceMergeSettlementEnabled: func() bool {
+			if req.BalanceMergeSettlementEnabled != nil {
+				return *req.BalanceMergeSettlementEnabled
+			}
+			return previousSettings.BalanceMergeSettlementEnabled
+		}(),
+		BalanceMergeSettlementUserIDs: func() []int64 {
+			if req.BalanceMergeSettlementUserIDs != nil {
+				return *req.BalanceMergeSettlementUserIDs
+			}
+			return previousSettings.BalanceMergeSettlementUserIDs
+		}(),
+		MinClaudeCodeVersion:        req.MinClaudeCodeVersion,
+		MaxClaudeCodeVersion:        req.MaxClaudeCodeVersion,
+		AllowUngroupedKeyScheduling: req.AllowUngroupedKeyScheduling,
+		BackendModeEnabled:          req.BackendModeEnabled,
 		SmartOpsHiddenMenuItems: func() []string {
 			if _, sent := sentFields["smart_ops_hidden_menu_items"]; sent {
 				return req.SmartOpsHiddenMenuItems
@@ -1985,6 +2063,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return *req.ExcelBPSImageMaxRequests
 			}
 			return previousSettings.ExcelBPSImageMaxRequests
+		}(),
+		ErrorRequestsBalanceMode: func() string {
+			if req.ErrorRequestsBalanceMode != nil {
+				return *req.ErrorRequestsBalanceMode
+			}
+			return previousSettings.ErrorRequestsBalanceMode
 		}(),
 		AllowUserViewErrorRequests: func() bool {
 			if req.AllowUserViewErrorRequests != nil {
@@ -2419,6 +2503,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.PelicanShowcase
 		}(),
+		APIKeyGroupQualityRoutingEnabled: func() bool {
+			if req.APIKeyGroupQualityRoutingEnabled != nil {
+				return *req.APIKeyGroupQualityRoutingEnabled
+			}
+			return previousSettings.APIKeyGroupQualityRoutingEnabled
+		}(),
 		APIKeyMultiGroupEnabled: func() bool {
 			if req.APIKeyMultiGroupEnabled != nil {
 				return *req.APIKeyMultiGroupEnabled
@@ -2478,6 +2568,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return *req.SupportTicket
 			}
 			return previousSettings.SupportTicket
+		}(),
+		AgentResellerEnabled: func() bool {
+			if req.AgentResellerEnabled != nil {
+				return *req.AgentResellerEnabled
+			}
+			return previousSettings.AgentResellerEnabled
 		}(),
 		AffiliateEnabled: func() bool {
 			if req.AffiliateEnabled != nil {
@@ -2729,6 +2825,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		LinuxDoConnectClientID:                                 updatedSettings.LinuxDoConnectClientID,
 		LinuxDoConnectClientSecretConfigured:                   updatedSettings.LinuxDoConnectClientSecretConfigured,
 		LinuxDoConnectRedirectURL:                              updatedSettings.LinuxDoConnectRedirectURL,
+		QQConnectEnabled:                                       updatedSettings.QQConnectEnabled,
+		QQConnectAppID:                                         updatedSettings.QQConnectAppID,
+		QQConnectAppKeyConfigured:                              updatedSettings.QQConnectAppKeyConfigured,
+		QQConnectRedirectURL:                                   updatedSettings.QQConnectRedirectURL,
 		DingTalkConnectEnabled:                                 updatedSettings.DingTalkConnectEnabled,
 		DingTalkConnectClientID:                                updatedSettings.DingTalkConnectClientID,
 		DingTalkConnectClientSecretConfigured:                  updatedSettings.DingTalkConnectClientSecretConfigured,
@@ -2828,6 +2928,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		OpsRealtimeMonitoringEnabled:                           updatedSettings.OpsRealtimeMonitoringEnabled,
 		OpsQueryModeDefault:                                    updatedSettings.OpsQueryModeDefault,
 		OpsMetricsIntervalSeconds:                              updatedSettings.OpsMetricsIntervalSeconds,
+		BalanceMergeSettlementEnabled:                          updatedSettings.BalanceMergeSettlementEnabled,
+		BalanceMergeSettlementUserIDs:                          updatedSettings.BalanceMergeSettlementUserIDs,
 		MinClaudeCodeVersion:                                   updatedSettings.MinClaudeCodeVersion,
 		MaxClaudeCodeVersion:                                   updatedSettings.MaxClaudeCodeVersion,
 		AllowUngroupedKeyScheduling:                            updatedSettings.AllowUngroupedKeyScheduling,
@@ -2946,11 +3048,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		OpenAI409OmitEncryptedHistoryEnabled: updatedSettings.OpenAI409OmitEncryptedHistoryEnabled,
 		OpenAI400OmitEncryptedHistoryEnabled: updatedSettings.OpenAI400OmitEncryptedHistoryEnabled,
 
-		AvailableChannelsEnabled: updatedSettings.AvailableChannelsEnabled,
-		PelicanShowcaseEnabled:   updatedSettings.PelicanShowcaseEnabled,
-		PelicanShowcase:          updatedSettings.PelicanShowcase,
-		SubscriptionEnabled:      updatedSettings.SubscriptionEnabled,
-		APIKeyMultiGroupEnabled:  updatedSettings.APIKeyMultiGroupEnabled,
+		AvailableChannelsEnabled:         updatedSettings.AvailableChannelsEnabled,
+		PelicanShowcaseEnabled:           updatedSettings.PelicanShowcaseEnabled,
+		PelicanShowcase:                  updatedSettings.PelicanShowcase,
+		SubscriptionEnabled:              updatedSettings.SubscriptionEnabled,
+		APIKeyMultiGroupEnabled:          updatedSettings.APIKeyMultiGroupEnabled,
+		APIKeyGroupQualityRoutingEnabled: updatedSettings.APIKeyGroupQualityRoutingEnabled,
 
 		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,
@@ -2962,13 +3065,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SupportTicketEnabled: updatedSettings.SupportTicketEnabled,
 		SupportTicket:        updatedSettings.SupportTicket,
 
-		AffiliateEnabled: updatedSettings.AffiliateEnabled,
+		AffiliateEnabled:     updatedSettings.AffiliateEnabled,
+		AgentResellerEnabled: updatedSettings.AgentResellerEnabled,
 
 		RiskControlEnabled:                    updatedSettings.RiskControlEnabled,
 		CyberSessionBlockEnabled:              updatedSettings.CyberSessionBlockEnabled,
 		CyberSessionBlockTTLSeconds:           updatedSettings.CyberSessionBlockTTLSeconds,
 		CyberSessionIdentityStrictEnabled:     updatedSettings.CyberSessionIdentityStrictEnabled,
 		AccountSchedulingThresholds:           updatedSettings.AccountSchedulingThresholds,
+		ErrorRequestsBalanceMode:              updatedSettings.ErrorRequestsBalanceMode,
 		AllowUserViewErrorRequests:            updatedSettings.AllowUserViewErrorRequests,
 		UsageShowLongContextBadge:             updatedSettings.UsageShowLongContextBadge,
 		UsageShowCacheRate:                    updatedSettings.UsageShowCacheRate,

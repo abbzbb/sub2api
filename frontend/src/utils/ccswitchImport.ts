@@ -5,7 +5,7 @@ import { encodeUtf8Base64, escapeTomlBasicString } from '@/utils/codexQuickConfi
 
 export const GROK_CC_SWITCH_MODEL = 'grok-4.5'
 
-export type CcSwitchClientType = 'claude' | 'gemini'
+export type CcSwitchClientType = 'claude' | 'gemini' | 'codex-http' | 'codex-websocket'
 
 export interface CcSwitchImportConfig {
   app: string
@@ -111,9 +111,16 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
   }
 
   if (config.app === 'codex') {
+    const transport = input.clientType === 'codex-http' || input.clientType === 'codex-websocket'
+      ? `supports_websockets = ${input.clientType === 'codex-websocket'}\n`
+      : ''
     // Embed TOML rather than a query parameter: service_tier is a root setting.
     // CC Switch v4.0.25 still drops this field from imported TOML; its
     // deeplink/codex_link.rs whitelist uses ROW_TOP_FIELDS + CODEX_EXCLUSIVE_TOP.
+    // Authenticate with the provider's own bearer token. requires_openai_auth makes
+    // Codex take credentials from its OpenAI login store: a ChatGPT login sends a
+    // ChatGPT token, and a missing stored key skips the model_catalog_url fetch,
+    // leaving the model picker empty. CC Switch refills this value with apiKey.
     const model = escapeTomlBasicString(config.model ?? OPENAI_CODEX_MODEL)
     const toml = `model_provider = "sub2api"
 model = "${model}"
@@ -126,7 +133,8 @@ name = "${escapeTomlBasicString(input.providerName)}"
 base_url = "${escapeTomlBasicString(config.endpoint)}"
 model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(config.endpoint))}"
 wire_api = "responses"
-requires_openai_auth = true
+${transport}requires_openai_auth = false
+experimental_bearer_token = "${escapeTomlBasicString(input.apiKey)}"
 `
     entries.push(['config', encodeUtf8Base64(JSON.stringify({
       auth: { OPENAI_API_KEY: input.apiKey },
