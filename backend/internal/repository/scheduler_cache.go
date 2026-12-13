@@ -1828,7 +1828,6 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 		"oauth_type",
 		"plan_type",
 		"plan",
-		"subscription_tier",
 		"entitlement_status",
 		"account_scheduling_threshold",
 	}

@@ -2583,7 +2583,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					"model unavailable on this account; reconnect with complete context",
 					ErrOpenAIWSModelUnavailable)
 			}
-			if isTerminalEvent || terminateOnRelayedError {
+			// A disconnected client cannot retry. Keep draining for final usage
+			// within the existing deadline if the error was never delivered.
+			if isTerminalEvent || (terminateOnRelayedError && !clientDisconnected) {
 				terminalEvent := normalizeOpenAIWSTerminalEvent(eventType)
 				if isTerminalEvent && !clientDisconnected && !modelUnavailable {
 					terminalEvent = s.handleOpenAIWSTerminalTransientFailure(openAIWSForwardStreamPhaseContext(openAI429LeaseObservation(ctx, lease), turnOutputStarted, upstreamMessage), account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)

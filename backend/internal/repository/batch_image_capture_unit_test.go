@@ -47,9 +47,24 @@ func TestCaptureBatchImageBalance_KeySpendingIsAtomicAndIdempotent(t *testing.T)
 			mock.ExpectQuery(`SELECT request_fingerprint\s+FROM usage_billing_dedup_archive`).
 				WithArgs(cmd.RequestID, cmd.APIKeyID).
 				WillReturnRows(sqlmock.NewRows([]string{"request_fingerprint"}))
+			mock.ExpectQuery(`SELECT id FROM users WHERE id=\$1 AND deleted_at IS NULL FOR NO KEY UPDATE`).
+				WithArgs(cmd.UserID).
+				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(cmd.UserID))
 			mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM batch_image_money_holds WHERE batch_id=\$1 AND api_key_id=\$2\)`).
 				WithArgs(cmd.BatchID, cmd.APIKeyID).
 				WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+			// The hold exists and neither dedup table records a prior release.
+			const claimQuery = `SELECT 1 FROM usage_billing_dedup WHERE request_id = \$1 AND api_key_id = \$2`
+			mock.ExpectQuery(claimQuery).
+				WithArgs(service.BatchImageHoldRequestID(cmd.BatchID), cmd.APIKeyID).
+				WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
+			releaseID := service.BatchImageReleaseRequestID(cmd.BatchID)
+			mock.ExpectQuery(claimQuery).
+				WithArgs(releaseID, cmd.APIKeyID).
+				WillReturnRows(sqlmock.NewRows([]string{"exists"}))
+			mock.ExpectQuery(`SELECT 1 FROM usage_billing_dedup_archive WHERE request_id = \$1 AND api_key_id = \$2`).
+				WithArgs(releaseID, cmd.APIKeyID).
+				WillReturnRows(sqlmock.NewRows([]string{"exists"}))
 			mock.ExpectQuery(captureBatchImageHoldSQL).
 				WithArgs(cmd.HoldAmount, cmd.ActualAmount, cmd.UserID).
 				WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(9.75, 0))
